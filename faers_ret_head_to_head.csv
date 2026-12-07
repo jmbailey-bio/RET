@@ -1,0 +1,13 @@
+contrast_id,stratum,drug1,drug2,ae_cluster,excluded_overlap_n,a_drug1_ae,n_drug1,rate1_pct,c_drug2_ae,n_drug2,rate2_pct,or,ci_lo,ci_hi,fisher_p,bh_fdr_q
+Selp_vs_Pral_Hepatotoxicity_NSCLC,NSCLC_Only,selpercatinib,pralsetinib,hepatotoxicity_dili,0,104,361,28.81,32,353,9.07,4.06,2.64,6.23,1.0675607676950903e-11,1.0166683163219765e-10
+Selp_vs_Pral_Hepatotoxicity_Thyroid,Thyroid_MTC_Only,selpercatinib,pralsetinib,hepatotoxicity_dili,0,39,214,18.22,13,368,3.53,6.09,3.17,11.7,5.024986727271266e-09,1.5074960181813797e-08
+Selp_vs_Pral_Hypersensitivity_NSCLC,NSCLC_Only,selpercatinib,pralsetinib,hypersensitivity_reaction,0,33,361,9.14,2,353,0.57,17.66,4.2,74.17,1.9683233993707763e-08,4.723976158489863e-08
+Selp_vs_Pral_StrictQTc_Global,Global,selpercatinib,pralsetinib,strict_qtc_tdp,0,27,1209,2.23,4,1744,0.23,9.94,3.47,28.47,1.970669973819223e-07,3.941339947638446e-07
+Selp_vs_Pral_StrictChylothorax_Global,Global,selpercatinib,pralsetinib,strict_chylothorax_chylous,0,9,1209,0.74,2,1744,0.11,6.53,1.41,30.29,0.010033376272683359,0.010945501388381846
+Pral_vs_Selp_ILD_NSCLC,NSCLC_Only,pralsetinib,selpercatinib,ild_pneumonitis,0,35,353,9.92,8,361,2.22,4.86,2.22,10.63,1.2284601874087119e-05,1.842690281113068e-05
+Pral_vs_Selp_Cytopenias_NSCLC,NSCLC_Only,pralsetinib,selpercatinib,cytopenias_myelosuppression,0,77,353,21.81,42,361,11.63,2.12,1.41,3.19,0.0002851369989543935,0.0003801826652725247
+Pral_vs_Selp_Infections_Global,Global,pralsetinib,selpercatinib,serious_opportunistic_infections,0,125,1744,7.17,29,1209,2.4,3.14,2.08,4.74,3.4006543920343264e-09,1.3602617568137306e-08
+Pral_vs_Selp_Infections_NSCLC,NSCLC_Only,pralsetinib,selpercatinib,serious_opportunistic_infections,0,45,353,12.75,11,361,3.05,4.65,2.36,9.15,1.107173871577014e-06,1.8980123512748811e-06
+Pral_vs_Selp_Infections_Thyroid,Thyroid_MTC_Only,pralsetinib,selpercatinib,serious_opportunistic_infections,0,18,368,4.89,4,214,1.87,2.7,0.9,8.09,0.07340501108093399,0.07340501108093399
+Vand_vs_Selp_StrictQTc_MTC,MTC_Only,vandetanib,selpercatinib,strict_qtc_tdp,0,11,61,18.03,4,119,3.36,6.33,1.92,20.82,0.001357788374720901,0.0016293460496650811
+Lenv_vs_Selp_Hypertension_Thyroid,Thyroid_MTC_Only,lenvatinib,selpercatinib,hypertension_crisis,0,545,1904,28.62,19,214,8.88,4.12,2.54,6.66,1.6944471938699608e-11,1.0166683163219765e-10

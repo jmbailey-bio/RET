@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this study, data, or reproducible code, please cite it as below."
+type: software
+title: "Functional Genomics Blindspots, Multi-Cohort Transcriptomics, Indication-Stratified Pharmacovigilance, and G810R/V804M-Compatible PROTAC Architecture for Oncogenic RET"
+authors:
+  - family-names: "Bailey"
+    given-names: "Jacob M."
+    orcid: "https://orcid.org/0009-0000-6433-5772"
+    affiliation: "Independent Researcher"
+date-released: "2026-12-07"
+version: "1.0.0"
+repository-code: "https://github.com/jmbailey-bio/RET"
+license: "CC-BY-4.0"
+keywords:
+  - RET
+  - selpercatinib
+  - pralsetinib
+  - vepafestinib
+  - non-small cell lung cancer
+  - medullary thyroid carcinoma
+  - DepMap
+  - FAERS
+  - pharmacovigilance
+  - PROTAC
+  - structural biology

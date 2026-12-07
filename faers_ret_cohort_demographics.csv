@@ -1,0 +1,7 @@
+drug,global_ps_n,nsclc_only_ps_n,thyroid_mtc_only_ps_n,mtc_only_ps_n,median_age_yr,age_nonmissing_n,female_pct,all_cause_death_n,all_cause_death_pct
+selpercatinib,1209,361,214,119,65.0,735,54.4,178,14.72
+pralsetinib,1744,353,368,47,65.0,869,56.1,243,13.93
+cabozantinib,33265,112,1186,134,68.0,16492,28.9,2650,7.97
+vandetanib,686,2,601,61,63.0,593,45.8,25,3.64
+lenvatinib,20773,361,1904,10,66.0,16066,54.6,2399,11.55
+osimertinib,25709,7129,2,0,69.2,12326,65.3,12001,46.68

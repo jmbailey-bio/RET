@@ -1,0 +1,24 @@
+# Caches & raw external archives
+.cache/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.DS_Store
+
+# Raw large structures & local archives
+*.cif
+*.pdb
+*.zip
+*.tar
+*.tar.gz
+*.gz
+*.xls
+*.xlsx
+
+# Private local-only PI outreach draft
+PI_Outreach_Email_Draft.md
+
+# Local review/lint reports (optional scratch)
+.venv/
+venv/
