@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Standalone RDKit Cheminformatics Validation, Explicit CIP Stereochemistry Audit,
-pKa-Attenuated Basic Amine (BasN_pH7.4) & Basic-Lipophilic Risk Flagging, CNS/BBB MPO
+pKa-Attenuated Basic Amine (BasN at pH 7.4) & Basic-Lipophilic Risk Flagging, CNS/BBB MPO
 Exclusion Audit, Chemical Stability (Hemiaminal / Anhydride / 3-Butynamide Allene Liability) /
 PAINS / Brenk Filtering, Graph-Computed Linker Shortest-Path Verification, and Mandatory
 10-Test Positive/Negative-Control Unit-Test Suite for Clinical RET Inhibitors and Six
@@ -26,7 +26,7 @@ BASE_DIR = Path(__file__).resolve().parent
 #     (InChIKey GBLBJPZSROAGMF-BATDWUPUSA-N; RDKit reports 3 stereocenters S,r,S including pseudoasymmetry);
 #     default PubChem record is GBLBJPZSROAGMF-SIYOEGHHSA-N.
 #   - Vepafestinib: propargyl-morpholine (C#CCN3CCOCC3) has inductive beta-O + beta-alkyne attenuation
-#     (pKa ~5.4-5.7, >98% neutral at pH 7.4 -> BasN_pH7.4 = 0, pka_attenuated_amine_n = 1).
+#     (pKa ~5.4-5.7, >98% neutral at pH 7.4 -> BasN (pH 7.4) = 0, pka_attenuated_amine_n = 1).
 CLINICAL_REFERENCES: list[dict[str, Any]] = [
     {
         "id": "REF-Selpercatinib",
@@ -249,7 +249,7 @@ PAINS_CAT, BRENK_CAT = build_filter_catalogs()
 
 
 def count_basic_amines_ph74(mol: Chem.Mol) -> tuple[int, int]:
-    """Count basic aliphatic amines substantially protonated at physiological pH 7.4 (BasN_pH7.4).
+    """Count basic aliphatic amines substantially protonated at physiological pH 7.4 (BasN at pH 7.4).
     Explicitly accounts for inductive pKa attenuation:
       - >=2 beta-F atoms OR (>=1 beta-F with beta-O morpholine) OR tertiary beta-fluoroamine -> attenuated
       - propargyl-morpholine (beta-O morpholine + beta-alkyne, e.g., vepafestinib: pKa ~5.4-5.7, >98% neutral at pH 7.4) -> attenuated

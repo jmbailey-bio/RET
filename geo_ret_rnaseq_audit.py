@@ -392,8 +392,8 @@ def main() -> None:
         audit_df[qcol] = q
     audit_df.to_csv(BASE_DIR / "cellgemma_ret_concordance_audit.csv", index=False)
 
-    # Head-to-head matched-gene audit & CellGemma cell-cycle attractor decomposition
-    print("\n=== CellGemma Matched-Gene & Conflicting-Token Forensics ===")
+    # Head-to-head matched-gene audit, reproducible cell-cycle/replication gene set, & p53 empirical direction audit
+    print("\n=== CellGemma Matched-Gene, Cell-Cycle Module & p53 Forensics ===")
     lc2_df = contrasts["GSE261830_LC2ad_Selp48h"]
     lc2_degs = set(lc2_df[(lc2_df["log2fc"].abs() >= 0.5) & (lc2_df["p_value"] < 0.05)].index)
     p_protac = cg["runs"]["RET PROTAC degrader"]["parsed_directions"]
@@ -403,6 +403,38 @@ def main() -> None:
     ok_selp = sum(1 for g in shared_degs if (p_selp[g] > 0 and lc2_df.loc[g, "log2fc"] > 0) or (p_selp[g] < 0 and lc2_df.loc[g, "log2fc"] < 0))
     print(f"  Matched-gene LC-2/ad Selp 48h nominal DEGs predicted by BOTH RET PROTAC & selpercatinib: n = {len(shared_degs)} ({shared_degs})")
     print(f"    RET PROTAC concordant: {ok_protac}/{len(shared_degs)}; selpercatinib concordant: {ok_selp}/{len(shared_degs)}")
+
+    # Explicit, reproducible canonical E2F / G2M / Mitotic / DNA-Replication cell-cycle gene set
+    CELL_CYCLE_REPLICATION_GENES = sorted({
+        "ATAD2", "ATAD5", "AURKA", "AURKB", "BIRC5", "BLM", "BRCA1", "BRCA2", "BRIP1",
+        "BUB1", "BUB1B", "CCNA2", "CCNB1", "CCND1", "CDC14A", "CDC23", "CDC25A", "CDC25C",
+        "CDC45", "CDC6", "CDC7", "CDCA3", "CDCA5", "CDCA8", "CDK1", "CDKN1A", "CENPA",
+        "CENPK", "CENPN", "CENPP", "CENPT", "CENPX", "CEP192", "CEP55", "CHAF1B", "CKAP2L",
+        "CLSPN", "DBF4", "DEPDC1", "DEPDC1B", "DHFR", "DLGAP5", "DNA2", "DTL", "E2F1",
+        "E2F2", "ECT2", "ESCO1", "ESCO2", "ESPL1", "EXO1", "EZH2", "FAM111B", "FAM83D",
+        "FANCA", "FANCB", "FANCI", "FBXO5", "FOXM1", "GINS1", "GTSE1", "HELLS", "HJURP",
+        "HMMR", "KIF11", "KIF14", "KIF18A", "KIF18B", "KIF20A", "KIF23", "KNL1", "KNSTRN",
+        "KNTC1", "LIG1", "LIN9", "MASTL", "MCM10", "MCM2", "MCM3", "MCM4", "MCM5", "MCM8",
+        "MELK", "MIS18BP1", "MND1", "MSH2", "MTBP", "MYBL2", "MZT1", "NCAPD2", "NCAPD3",
+        "NCAPG", "NCAPG2", "NCAPH", "NDC1", "NDE1", "NEIL3", "NPAT", "NSMCE4A", "ORC1",
+        "ORC6", "PARPBP", "PLK1", "PLK4", "POLA2", "POLD1", "POLE", "POLQ", "PRR11",
+        "RACGAP1", "RAD18", "RAD51", "RAD51AP1", "RAD54B", "RAD54L", "RBL1", "RFC2",
+        "RFC3", "RFC4", "RPA1", "RRM1", "RRM2", "SKA1", "SKA3", "SMC2", "STIL", "TACC1",
+        "TACC3", "TICRR", "TK1", "TMPO", "TOPBP1", "TRIP13", "TROAP", "TTK", "UBE2C",
+        "UBE2S", "UBE2T", "UHRF1", "VRK1", "WDR62", "WDR76", "XRCC2",
+    })
+    cc_set = set(CELL_CYCLE_REPLICATION_GENES)
+    for rname, rdata in cg["runs"].items():
+        dn_genes = [g for g, d in rdata["parsed_directions"].items() if d < 0]
+        cc_hits = sorted(g for g in dn_genes if g in cc_set)
+        print(f"  Cell-cycle/replication DN [{rname:20s}]: {len(cc_hits):3d}/{len(dn_genes):3d} ({100.0 * len(cc_hits) / len(dn_genes):5.1f}%)")
+    print("  Empirical LC-2/ad Selp 48h log2FC for 8 p53 targets predicted UP by RET PROTAC degrader:")
+    p53_dn, p53_up = [], []
+    for g in sorted(p53_axis):
+        lfc_val = float(lc2_df.loc[g, "log2fc"])
+        (p53_dn if lfc_val < 0 else p53_up).append((g, lfc_val))
+        print(f"    {g:10s}: log2FC={lfc_val:+.4f}, p={float(lc2_df.loc[g, 'p_value']):.4g}")
+    print(f"  p53 summary in LC-2/ad 48h: {len(p53_dn)}/8 decreased ({[x[0] for x in p53_dn]}), {len(p53_up)}/8 increased ({[(x[0], round(x[1], 3)) for x in p53_up]})")
     for rname, rdata in cg["runs"].items():
         raw_txt = rdata.get("raw_output") or rdata.get("raw_prediction") or ""
         toks = [t.strip() for t in raw_txt.split() if t.strip() and t.strip()[0] in "+-"]

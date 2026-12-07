@@ -61,8 +61,9 @@ FIGURE_CAPTIONS = {
         "archived CellGemma prompts (black diamonds = mean across the 6 responsive acute contrasts with ≥1 DEG). "
         "Selpercatinib (31.18%, 29/93; 61 +RPL/RPS calls with LC-2/ad empirical median −0.148; 0/10 MAPK) and pralsetinib "
         "(36.6%–36.9%) fail below chance at 24–48 h, whereas RET PROTAC degrader reaches 96.52% (222/230) largely via a "
-        "generic E2F/cell-cycle-arrest attractor (38.3% cell-cycle DOWN, 2/10 MAPK, collapsing to 63.1% at 6 h, inverting "
-        "8/8 p53 targets; matched-gene concordance on the 8 shared LC-2/ad nominal DEGs is 8/8 vs. 6/8)."
+        "generic E2F/cell-cycle-arrest attractor (54.9% [139/253] canonical cell-cycle/replication DOWN, 2/10 MAPK, "
+        "collapsing to 63.1% at 6 h, and predicting 8/8 p53 targets UP when 5/8 empirically decreased in LC-2/ad at 48 h "
+        "while BBC3/GADD45A/RRM2B increased; matched-gene concordance on the 8 shared LC-2/ad nominal DEGs is 8/8 vs. 6/8)."
     ),
     "figures/fig3_ret_faers_safety.png": (
         "Figure 3. Indication-Stratified Primary-Source FDA FAERS Disproportionality (2020Q1–2026Q3, N = 9,779,939 "
@@ -82,11 +83,12 @@ FIGURE_CAPTIONS = {
         "Structure-Guided PROTAC Design Hypotheses. (A) Kabsch-superposed minimum heavy-atom distances to experimental "
         "6I83 Met804 (x-axis) versus the fixed-pocket linear G810R geometric ray proxy (y-axis; 1.53–5.65 Å along Gly810 "
         "Cα → 6NE7 Ala810 Cβ, no explicit Arg guanidinium modeled), delineating 2IVU vandetanib Met804 clash (1.37 Å), "
-        "7JU6 selpercatinib / 7JU5 pralsetinib Met804 clearance (4.63–4.99 Å) with G810R-ray clash (1.78–2.81 Å), and "
+        "7JU6 selpercatinib / 7JU5 pralsetinib Met804 clearance (4.63–4.99 Å) with G810R-ray clash (7JU6 1.87 Å, 7JU5 2.81 Å; "
+        "7DU8 replicate 1.78 Å), and "
         "7DUA TAS-C1 (HJ0; 4.02 Å from N14 to virtual Cβ proxy, 6.33 Å to terminal 5.65 Å point; Met804 clash 1.41 Å "
         "resolved in clinical vepafestinib per Miyazaki et al.). (B) RDKit TPSA vs. Crippen cLogP colored by BasN (pH 7.4) "
         "flag (vepafestinib propargyl-morpholine pKa ~5.5 → neutral BasN = 0); dashed line marks CNS/BBB threshold (~120 Å²), "
-        "highlighting peripheral/extracranial restriction of PROTACs (TPSA 208–256 Å²). (C1–C4) Uniform-scale rdCoordGen 2D "
+        "highlighting predicted peripheral/extracranial restriction of PROTACs (TPSA 208–256 Å²). (C1–C4) Uniform-scale rdCoordGen 2D "
         "structures with Warhead (blue), Linker (amber), and E3 Recruiter (emerald) highlights, explicit CIP stereo, and "
         "InChIKeys for RET-PROTAC-1, RET-PROTAC-3, allene-free 4-pentynamide RET-PROTAC-5, and VHL-pair RET-PROTAC-6."
     ),
@@ -124,7 +126,7 @@ def inject_figures(html: str) -> str:
         ),
         (
             r"<p><em>\(See <strong>Figure 4</strong>, <a[^>]*>fig4_ret_structure_protac\.png</a>\.\)</em></p>",
-            make_figure_html("figures/fig4_ret_structure_protac.png", 5.65),
+            make_figure_html("figures/fig4_ret_structure_protac.png", 6.10),
         ),
     ]
     for pat, rep in reps:
@@ -403,7 +405,10 @@ def main() -> None:
     )
     cmd = [
         find_chrome(), "--headless=new", "--disable-gpu", "--no-sandbox",
-        "--no-pdf-header-footer", f"--print-to-pdf={PDF_PATH}", TMP_HTML.as_uri(),
+        "--disable-background-networking", "--disable-component-update",
+        "--disable-default-apps", "--disable-sync", "--no-first-run",
+        "--disable-extensions", "--no-pdf-header-footer",
+        f"--print-to-pdf={PDF_PATH}", TMP_HTML.as_uri(),
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0 or not PDF_PATH.exists():

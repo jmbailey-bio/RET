@@ -304,8 +304,8 @@ def make_fig2_transcriptomics() -> None:
         "• selpercatinib: 61 +RPL/RPS (LC-2/ad\n"
         "  med −0.148); 0/10 MAPK recall\n"
         "• Shared DEGs (n=8): PROTAC 8/8, Selp 6/8\n"
-        "• PROTAC 96.5%: 38.3% cell-cycle DN, 2/10\n"
-        "  MAPK, 63.1% at 6h, 8/8 p53 inverted",
+        "• PROTAC 96.5%: 54.9% cell-cycle DN, 2/10\n"
+        "  MAPK, 63.1% at 6h; 5/8 p53 UP-calls inv.",
         ha="left", va="bottom", fontsize=5.95, color="#0f172a",
         bbox=dict(boxstyle="round,pad=0.26", fc="#fffbeb", ec="#d97706", lw=0.75),
     )
@@ -506,9 +506,9 @@ def prepare_coordgen_mol(smiles: str) -> Chem.Mol:
 def render_2d_mol_uniform(
     mol: Chem.Mol,
     pid: str,
-    width: int = 920,
-    height: int = 315,
-    fixed_bond_length: float = 28.0,
+    width: int = 680,
+    height: int = 260,
+    fixed_bond_length: float = 22.0,
 ) -> np.ndarray:
     """Render RDKit 2D structure with uniform bond scale, crisp legible atom labels,
     and subtle Warhead (blue) / Linker (amber) / E3 Recruiter (emerald) substructure highlights.
@@ -546,12 +546,13 @@ def render_2d_mol_uniform(
     drawer = rdMolDraw2D.MolDraw2DCairo(width, height)
     opts = drawer.drawOptions()
     opts.addStereoAnnotation = True
-    opts.bondLineWidth = 2.0
+    opts.bondLineWidth = 2.1
     opts.fixedBondLength = fixed_bond_length
-    opts.minFontSize = 18
+    opts.fixedFontSize = 20
+    opts.minFontSize = 20
     opts.maxFontSize = 26
-    opts.padding = 0.04
-    opts.highlightBondWidthMultiplier = 8
+    opts.padding = 0.065
+    opts.highlightBondWidthMultiplier = 7
     opts.fillHighlights = True
     drawer.DrawMolecule(
         mol,
@@ -569,8 +570,8 @@ def make_fig4_structure_protac() -> None:
     pdb = pd.read_csv(BASE_DIR / "ret_pdb_sasa_summary.csv")
     prot = pd.read_csv(BASE_DIR / "ret_protac_candidates.csv")
 
-    fig = plt.figure(figsize=(8.0, 5.75))
-    gs = fig.add_gridspec(2, 2, height_ratios=[1.02, 1.18], wspace=0.28, hspace=0.36)
+    fig = plt.figure(figsize=(8.0, 6.20))
+    gs = fig.add_gridspec(2, 2, height_ratios=[0.96, 1.38], wspace=0.28, hspace=0.34)
 
     # Panel A: 14-Structure Atomic-Resolution Resistance Clash Geometry
     ax1 = fig.add_subplot(gs[0, 0])
@@ -702,7 +703,7 @@ def make_fig4_structure_protac() -> None:
     ax2.grid(ls=":", alpha=0.4)
 
     # Panel C (bottom row, 2x2 subgrid): Uniform-scale rdCoordGen 2D Structures with Warhead/Linker/E3 Highlights
-    gs_bot = gs[1, :].subgridspec(2, 2, wspace=0.12, hspace=0.44)
+    gs_bot = gs[1, :].subgridspec(2, 2, wspace=0.08, hspace=0.38)
     prot_idx = prot.set_index("id")
     show_protacs = [
         ("RET-PROTAC-1", "C1. RET-PROTAC-1 (7JU6 OAF → CRBN; MW 880, HBD=1)", "#1d4ed8"),
@@ -720,13 +721,13 @@ def make_fig4_structure_protac() -> None:
         ys = [conf.GetAtomPosition(i).y for i in range(m.GetNumAtoms())]
         max_x_span = max(max_x_span, max(xs) - min(xs))
         max_y_span = max(max_y_span, max(ys) - min(ys))
-    # Uniform bond scale in pixels so the largest molecule fills ~90% of the 920x315 canvas
-    w_px, h_px = 920, 315
-    shared_bond_px = min((w_px * 0.88) / max_x_span, (h_px * 0.84) / max_y_span) * 1.48
+    # Uniform bond scale in pixels so the largest molecule fills ~90% of the 680x260 canvas (effective atom label >= 5.8 pt in PDF)
+    w_px, h_px = 680, 270
+    shared_bond_px = min((w_px * 0.86) / max_x_span, (h_px * 0.78) / max_y_span) * 1.48
 
     # Micro-legend strip cleanly above Panel C
     fig.text(
-        0.52, 0.503,
+        0.52, 0.548,
         "Panel C Substructure Highlighting:   ■ RET Kinase Warhead (Blue)     ■ Linker (Amber)     ■ E3 Ligase Recruiter: CRBN / VHL (Emerald)",
         ha="center", va="center", fontsize=6.4, fontweight="bold", color="#1e293b",
         bbox=dict(boxstyle="round,pad=0.22", fc="#f8fafc", ec="#cbd5e1", lw=0.65),
