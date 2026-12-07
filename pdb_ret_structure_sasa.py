@@ -36,8 +36,16 @@ STRUCTURES: list[dict[str, Any]] = [
     {"pdb": "4CKI", "lig": "ADN", "drug_label": "Adenosine (M918T MTC)", "genotype": "M918T", "res": 2.12, "pmid": "24560924", "asm_type": "dimeric", "mode": "Oncogenic A-loop mutant"},
     {"pdb": "6FEK", "lig": "ADN", "drug_label": "Adenosine (S904F)", "genotype": "S904F", "res": 2.30, "pmid": "29434222", "asm_type": "monomeric", "mode": "Allosteric oncogenic mutant"},
     {"pdb": "6VHG", "lig": "QX1", "drug_label": "Pyrazolo[1,5-a]pyrimidine QX1", "genotype": "WT", "res": 2.30, "pmid": "32292564", "asm_type": "monomeric", "mode": "Type-I hinge scaffold"},
-    {"pdb": "7NZN", "lig": "VJH", "drug_label": "JB-48 (WT)", "genotype": "WT", "res": 2.39, "pmid": "35081714", "asm_type": "dimeric", "mode": "Type-II/DFG-out comparator"},
+    {"pdb": "7NZN", "lig": "VJH", "drug_label": "JB-48 (WT)", "genotype": "WT", "res": 2.39, "pmid": "35081714", "asm_type": "dimeric", "mode": "Type-I N-trisubstituted pyrimidine"},
 ]
+
+def is_polymer_aa(res) -> bool:
+    """Return True for canonical amino acids AND modified polymer residues (e.g., PTR phosphotyrosines 900/905/928)."""
+    if res.id[0] == " ":
+        return True
+    if res.id[0].startswith("H_") and "CA" in res and "N" in res and "C" in res:
+        return True
+    return False
 
 VDW_RADII: dict[str, float] = {
     "H": 1.20, "C": 1.70, "N": 1.55, "O": 1.52, "S": 1.80,
@@ -128,7 +136,7 @@ def get_primary_chain_and_ligand(structure, lig_ccd: str):
     prot_chains = []
     lig_res_list = []
     for ch in model:
-        aa_count = sum(1 for res in ch if res.id[0] == " ")
+        aa_count = sum(1 for res in ch if is_polymer_aa(res))
         if aa_count >= 150:
             prot_chains.append(ch)
         for res in ch:
@@ -144,7 +152,7 @@ def get_primary_chain_and_ligand(structure, lig_ccd: str):
         if len(l_coords) == 0:
             continue
         for pch in prot_chains:
-            ca_coords = np.array([res["CA"].get_coord() for res in pch if res.id[0] == " " and "CA" in res], dtype=float)
+            ca_coords = np.array([res["CA"].get_coord() for res in pch if is_polymer_aa(res) and "CA" in res], dtype=float)
             dmin = float(np.min(np.linalg.norm(l_coords[:, None, :] - ca_coords[None, :, :], axis=2)))
             if dmin < best_dist:
                 best_dist = dmin
@@ -182,6 +190,38 @@ def min_dist(A: np.ndarray, B: np.ndarray) -> float:
     return float(np.min(np.linalg.norm(A[:, None, :] - B[None, :, :], axis=2)))
 
 
+def min_dist_with_meta(
+    point: np.ndarray, p_coords: np.ndarray, p_meta: list[dict[str, Any]]
+) -> tuple[float, str]:
+    dists = np.linalg.norm(p_coords - point, axis=1)
+    idx = int(np.argmin(dists))
+    m = p_meta[idx]
+    return float(dists[idx]), f"{m['resname']}{m['resseq']}:{m['atom_name']}"
+
+
+def bond_outward_ray(l_coords: np.ndarray, idx: int) -> np.ndarray:
+    """Compute chemically grounded valence outward ray for ligand atom idx:
+    unit vector opposite the sum of normalized bond vectors to covalently bonded heavy neighbors (dist <= 1.95 A).
+    Falls back to centroid outward ray only if zero heavy neighbors found.
+    """
+    c = l_coords[idx]
+    dists = np.linalg.norm(l_coords - c, axis=1)
+    nbrs = [j for j, d in enumerate(dists) if j != idx and 0.6 < d <= 1.95]
+    if not nbrs:
+        v = c - l_coords.mean(axis=0)
+        return v / max(1e-8, float(np.linalg.norm(v)))
+    b_sum = np.zeros(3, dtype=float)
+    for j in nbrs:
+        bv = l_coords[j] - c
+        b_sum += bv / max(1e-8, float(np.linalg.norm(bv)))
+    out_v = -b_sum
+    nrm = float(np.linalg.norm(out_v))
+    if nrm < 1e-4:
+        v = c - l_coords.mean(axis=0)
+        return v / max(1e-8, float(np.linalg.norm(v)))
+    return out_v / nrm
+
+
 def main() -> None:
     print("=== Pillar 4a: 14-Structure Atomic-Resolution Human RET Kinase Structural Atlas & SASA ===")
     parser = MMCIFParser(QUIET=True)
@@ -198,18 +238,18 @@ def main() -> None:
             "asm": parser.get_structure(f"{pid}_asm", str(asm_p)),
         }
 
-    # Build reference Cα map from 7JU6 primary chain
+    # Build reference Cα map from 7JU6 primary chain (including any modified polymer AA)
     ref_ch, ref_lig = get_primary_chain_and_ligand(parsed_structs["7JU6"]["au"], "Q6G")
-    ref_ca = {int(res.id[1]): res["CA"].get_coord().astype(float) for res in ref_ch if res.id[0] == " " and "CA" in res and 715 <= int(res.id[1]) <= 1005}
+    ref_ca = {int(res.id[1]): res["CA"].get_coord().astype(float) for res in ref_ch if is_polymer_aa(res) and "CA" in res and 715 <= int(res.id[1]) <= 1005}
 
     # Pre-align 6I83 (V804M) and 6NE7 (G810A) onto 7JU6 frame to extract experimental Met804 & Ala810 side chains!
     def get_aligned_residue_coords(pdb_id: str, lig_id: str, resnum: int, sidechain_only: bool = True) -> np.ndarray:
         ch, _ = get_primary_chain_and_ligand(parsed_structs[pdb_id]["au"], lig_id)
-        ca_map = {int(res.id[1]): res["CA"].get_coord().astype(float) for res in ch if res.id[0] == " " and "CA" in res}
+        ca_map = {int(res.id[1]): res["CA"].get_coord().astype(float) for res in ch if is_polymer_aa(res) and "CA" in res}
         common = sorted(set(ref_ca) & set(ca_map))
         R, t, _ = kabsch_align(np.array([ca_map[r] for r in common]), np.array([ref_ca[r] for r in common]))
         for res in ch:
-            if res.id[0] == " " and int(res.id[1]) == resnum:
+            if is_polymer_aa(res) and int(res.id[1]) == resnum:
                 pts = []
                 for a in res:
                     if a.element.upper() == "H":
@@ -222,13 +262,18 @@ def main() -> None:
 
     met804_sc_ref = get_aligned_residue_coords("6I83", "H72", 804, sidechain_only=True)
     ala810_cb_ref = get_aligned_residue_coords("6NE7", "AMP", 810, sidechain_only=True)
-    # Construct canonical outward G810R side-chain projection along Gly810 CA -> Ala810 CB vector (+1.53 A CB, +3.0 A CG, +4.5 A CD, +5.8 A NE/CZ guanidinium)
+    # Fixed-pocket linear geometric ray along Gly810 CA -> 6NE7 Ala810 CB (NO explicit Arg guanidinium nitrogens or rotamers modeled):
+    #   +1.53 A = virtual Cbeta proxy; +2.45 A = G810S linear proxy; +2.95/+4.35/+5.65 A = linear outward ray points
     g810_ca_ref = ref_ca[810]
     g810_dir = ala810_cb_ref[0] - g810_ca_ref
     g810_dir = g810_dir / np.linalg.norm(g810_dir)
-    # Solvent-front mutant side-chain steric probe points: G810S OG (~2.45 A from CA), G810R CG/CD/CZ (~3.0, 4.4, 5.8 A along solvent-front vector)
+    g810_cb_proxy = g810_ca_ref + 1.53 * g810_dir
     g810s_probe = g810_ca_ref + 2.45 * g810_dir
     g810r_probes = np.array([g810_ca_ref + d * g810_dir for d in (1.53, 2.95, 4.35, 5.65)])
+    g810r_terminal_probe = g810r_probes[-1]
+
+    # Exact RDKit-verified PROTAC anchor atoms for the three primary crystal templates
+    PROTAC_ANCHOR_ATOMS = {"7JU6": "OAF", "7JU5": "OAU", "7DUA": "C11"}
 
     summary_rows = []
     exit_rows = []
@@ -239,18 +284,18 @@ def main() -> None:
         lig_ccd = spec["lig"]
         ch, lres = get_primary_chain_and_ligand(parsed_structs[pid]["au"], lig_ccd)
 
-        # Kabsch superposition onto 7JU6
-        ca_map = {int(res.id[1]): res["CA"].get_coord().astype(float) for res in ch if res.id[0] == " " and "CA" in res}
+        # Kabsch superposition onto 7JU6 (including modified polymer residues such as PTR 900/905/928)
+        ca_map = {int(res.id[1]): res["CA"].get_coord().astype(float) for res in ch if is_polymer_aa(res) and "CA" in res}
         common = sorted(set(ref_ca) & set(ca_map))
         R, t, rmsd = kabsch_align(np.array([ca_map[r] for r in common]), np.array([ref_ca[r] for r in common]))
 
-        # Check active-site & missing loops across residues 715..1005
-        present_res = {int(res.id[1]) for res in ch if res.id[0] == " "}
+        # Check active-site & missing loops across residues 725..925 (including modified polymer residues)
+        present_res = {int(res.id[1]) for res in ch if is_polymer_aa(res)}
         missing_725_925 = sorted(set(range(725, 926)) - present_res)
         missing_str = f"{len(missing_725_925)} aa" if missing_725_925 else "Complete (725-925)"
 
-        # Extract monomer protein + ligand heavy atoms
-        prot_res = [res for res in ch if res.id[0] == " "]
+        # Extract monomer protein (including modified polymer AA such as PTR) + ligand heavy atoms
+        prot_res = [res for res in ch if is_polymer_aa(res)]
         p_coords, p_radii, p_meta = extract_heavy_atoms(prot_res)
         l_coords, l_radii, l_meta = extract_heavy_atoms([lres])
 
@@ -270,7 +315,7 @@ def main() -> None:
         d_g810 = min_dist(l_coords, res_coords[810])
         d_dfg_d892 = min_dist(l_coords, res_coords[892])
 
-        # Salt-bridge K758 NZ - E775 OE1/OE2 and DFG-in/out classification (F893 CZ to K758 NZ vs E775)
+        # Salt-bridge K758 NZ - E775 OE1/OE2 and DFG-in/out classification (F893 CZ to K758 CA)
         k758_nz = np.array([p_coords[i] for i, m in enumerate(p_meta) if m["resseq"] == 758 and m["atom_name"] == "NZ"])
         e775_oe = np.array([p_coords[i] for i, m in enumerate(p_meta) if m["resseq"] == 775 and m["atom_name"] in {"OE1", "OE2"}])
         d_ke_salt = min_dist(k758_nz, e775_oe)
@@ -279,13 +324,20 @@ def main() -> None:
         d_f893_k758 = min_dist(f893_cz, k758_ca)
         dfg_state = "DFG-out" if (not np.isnan(d_f893_k758) and d_f893_k758 < 8.5) else "DFG-in"
 
-        # Superposed steric clash distances to experimental 6I83 Met804 side chain & 6NE7 Ala810 CB / G810S / G810R vector
+        # Superposed steric clash distances to experimental 6I83 Met804 side chain & 6NE7 Ala810 CB / linear G810 ray probes
         d_sup_met804 = min_dist(l_coords_al, met804_sc_ref)
         d_sup_ala810cb = min_dist(l_coords_al, ala810_cb_ref)
+        d_sup_cb_proxy = min_dist(l_coords_al, g810_cb_proxy[None, :])
         d_sup_g810s = min_dist(l_coords_al, g810s_probe[None, :])
         d_sup_g810r = min_dist(l_coords_al, g810r_probes)
+        d_sup_g810r_term = min_dist(l_coords_al, g810r_terminal_probe[None, :])
+        # Nearest ligand atom to virtual Cbeta proxy & terminal 5.65 A ray point
+        cb_dists = np.linalg.norm(l_coords_al - g810_cb_proxy, axis=1)
+        nearest_atom_cb = l_meta[int(np.argmin(cb_dists))]["atom_name"]
+        term_dists = np.linalg.norm(l_coords_al - g810r_terminal_probe, axis=1)
+        nearest_atom_term = l_meta[int(np.argmin(term_dists))]["atom_name"]
 
-        # 160-point Shrake-Rupley SASA on Monomer intact complex
+        # 160-point Shrake-Rupley SASA numerical estimate on Monomer intact complex
         comb_c = np.vstack([p_coords, l_coords])
         comb_r = np.concatenate([p_radii, l_radii])
         lig_idx_mon = list(range(len(p_coords), len(comb_c)))
@@ -294,7 +346,7 @@ def main() -> None:
 
         # Biological Assembly 1 ablation: compare exact same ligand + its parent chain alone vs full biological assembly!
         asm_model = next(parsed_structs[pid]["asm"].get_models())
-        asm_prot_chains = [c for c in asm_model if sum(1 for res in c if res.id[0] == " ") >= 150]
+        asm_prot_chains = [c for c in asm_model if sum(1 for res in c if is_polymer_aa(res)) >= 150]
         n_asm_chains = len(asm_prot_chains)
         asm_ligs = [res for c in asm_model for res in c if res.resname.strip().upper() == lig_ccd.upper()]
         if asm_ligs and asm_prot_chains:
@@ -307,14 +359,14 @@ def main() -> None:
             # Identify parent chain inside assembly1 closest to asm_lig_chosen
             parent_asm_ch = min(
                 asm_prot_chains,
-                key=lambda c: min_dist(al_c, np.array([res["CA"].get_coord() for res in c if res.id[0] == " " and "CA" in res], dtype=float)),
+                key=lambda c: min_dist(al_c, np.array([res["CA"].get_coord() for res in c if is_polymer_aa(res) and "CA" in res], dtype=float)),
             )
-            mon_p_c, mon_p_r, _ = extract_heavy_atoms([res for res in parent_asm_ch if res.id[0] == " "])
+            mon_p_c, mon_p_r, _ = extract_heavy_atoms([res for res in parent_asm_ch if is_polymer_aa(res)])
             mon_comb_c = np.vstack([mon_p_c, al_c])
             mon_comb_r = np.concatenate([mon_p_r, al_r])
             lig_sasa_mon_asmframe = compute_sasa_points(mon_comb_c, mon_comb_r, list(range(len(mon_p_c), len(mon_comb_c))))
 
-            asm_prot_res = [res for c in asm_prot_chains for res in c if res.id[0] == " "]
+            asm_prot_res = [res for c in asm_prot_chains for res in c if is_polymer_aa(res)]
             ap_c, ap_r, _ = extract_heavy_atoms(asm_prot_res)
             acomb_c = np.vstack([ap_c, al_c])
             acomb_r = np.concatenate([ap_r, al_r])
@@ -329,13 +381,12 @@ def main() -> None:
 
         delta_asm_sasa = max(0.0, tot_lig_sasa_mon - tot_lig_sasa_asm)
 
-        # Identify best solvent-exposed ligand exit-vector atom & compute +2/+4/+6 A clearance
+        # Identify best solvent-exposed ligand exit-vector atom & compute +2/+4/+6 A clearance along centroid AND bond rays
         best_i = int(np.argmax(lig_sasa_mon))
         best_atom = l_meta[best_i]["atom_name"]
         best_atom_sasa = float(lig_sasa_mon[best_i])
         best_atom_asm_sasa = float(lig_sasa_asm[best_i]) if best_i < len(lig_sasa_asm) else best_atom_sasa
 
-        # Outward exit direction = vector from ligand centroid (or nearest pocket center) through best_atom
         lig_cent = l_coords.mean(axis=0)
         v_out = l_coords[best_i] - lig_cent
         v_norm = float(np.linalg.norm(v_out))
@@ -344,7 +395,6 @@ def main() -> None:
         clr_4 = float(np.min(np.linalg.norm(p_coords - (l_coords[best_i] + 4.0 * v_unit), axis=1)))
         clr_6 = float(np.min(np.linalg.norm(p_coords - (l_coords[best_i] + 6.0 * v_unit), axis=1)))
 
-        # Mean ligand B-factor
         lig_bfac = float(np.mean([m["bfactor"] for m in l_meta]))
 
         summary_rows.append(
@@ -368,8 +418,12 @@ def main() -> None:
                 "min_dist_G810_native_A": round(d_g810, 2),
                 "superposed_Met804_6I83_A": round(d_sup_met804, 2),
                 "superposed_Ala810CB_6NE7_A": round(d_sup_ala810cb, 2),
+                "superposed_G810_CB_proxy_1p53A": round(d_sup_cb_proxy, 2),
+                "nearest_lig_atom_CB_proxy": nearest_atom_cb,
                 "superposed_G810S_probe_A": round(d_sup_g810s, 2),
                 "superposed_G810R_probe_A": round(d_sup_g810r, 2),
+                "superposed_G810R_terminal_5p65A": round(d_sup_g810r_term, 2),
+                "nearest_lig_atom_5p65A": nearest_atom_term,
                 "lig_sasa_monomer_A2": round(tot_lig_sasa_mon, 2),
                 "lig_sasa_assembly_A2": round(tot_lig_sasa_asm, 2),
                 "delta_sasa_asm_burial_A2": round(delta_asm_sasa, 2),
@@ -383,9 +437,14 @@ def main() -> None:
             }
         )
 
-        # Save detailed per-atom top 5 exit vectors for key PROTAC anchor structures (7JU6, 7JU5, 7DUA, 6I83, 2IVU)
+        # Save detailed per-atom exit vectors (top 8 by SASA PLUS explicit PROTAC anchor atom if outside top 8!)
         if pid in {"7JU6", "7JU5", "7DUA", "6I83", "2IVU"}:
-            order = np.argsort(-lig_sasa_mon)[:8]
+            order = list(np.argsort(-lig_sasa_mon)[:8])
+            anc_name = PROTAC_ANCHOR_ATOMS.get(pid)
+            if anc_name:
+                anc_idxs = [i for i, m in enumerate(l_meta) if m["atom_name"] == anc_name]
+                if anc_idxs and anc_idxs[0] not in order:
+                    order.append(anc_idxs[0])
             for rank, idx in enumerate(order, 1):
                 vi = l_coords[idx] - lig_cent
                 vn = float(np.linalg.norm(vi))
@@ -393,6 +452,13 @@ def main() -> None:
                 c2 = float(np.min(np.linalg.norm(p_coords - (l_coords[idx] + 2.0 * vu), axis=1)))
                 c4 = float(np.min(np.linalg.norm(p_coords - (l_coords[idx] + 4.0 * vu), axis=1)))
                 c6 = float(np.min(np.linalg.norm(p_coords - (l_coords[idx] + 6.0 * vu), axis=1)))
+                # True valence/bond-based outward exit ray
+                vb = bond_outward_ray(l_coords, idx)
+                cos_ang = float(np.clip(np.dot(vu, vb), -1.0, 1.0))
+                ang_deg = round(math.degrees(math.acos(cos_ang)), 2)
+                b2, _ = min_dist_with_meta(l_coords[idx] + 2.0 * vb, p_coords, p_meta)
+                b4, near4 = min_dist_with_meta(l_coords[idx] + 4.0 * vb, p_coords, p_meta)
+                b6, near6 = min_dist_with_meta(l_coords[idx] + 6.0 * vb, p_coords, p_meta)
                 dg810_atom = float(np.min(np.linalg.norm(res_coords[810] - l_coords[idx], axis=1)))
                 exit_rows.append(
                     {
@@ -401,21 +467,31 @@ def main() -> None:
                         "drug_label": spec["drug_label"],
                         "rank": rank,
                         "atom_name": l_meta[idx]["atom_name"],
+                        "is_protac_anchor": l_meta[idx]["atom_name"] == anc_name,
                         "element": l_meta[idx]["element"],
                         "sasa_monomer_A2": round(float(lig_sasa_mon[idx]), 2),
                         "sasa_assembly_A2": round(float(lig_sasa_asm[idx]), 2) if idx < len(lig_sasa_asm) else np.nan,
                         "dist_to_G810_A": round(dg810_atom, 2),
-                        "clearance_2A": round(c2, 2),
-                        "clearance_4A": round(c4, 2),
-                        "clearance_6A": round(c6, 2),
+                        "centroid_clearance_2A": round(c2, 2),
+                        "centroid_clearance_4A": round(c4, 2),
+                        "centroid_clearance_6A": round(c6, 2),
+                        "bond_vs_centroid_angle_deg": ang_deg,
+                        "bond_ray_clearance_2A": round(b2, 2),
+                        "bond_ray_clearance_4A": round(b4, 2),
+                        "bond_ray_nearest_4A": near4,
+                        "bond_ray_clearance_6A": round(b6, 2),
+                        "bond_ray_nearest_6A": near6,
                     }
                 )
 
-        # Compute full solvent-exposed lysine ubiquitination audit for primary anchor crystals (7JU6 Selpercatinib & 7DUA Vepafestinib-core & 7JU5 Pralsetinib)
+        # Compute full solvent-exposed lysine ubiquitination audit for primary anchor crystals (7JU6, 7JU5, 7DUA)
+        # Reports distances relative to BOTH top-SASA atom AND exact RDKit PROTAC anchor atom (OAF / OAU / C11)!
         if pid in {"7JU6", "7JU5", "7DUA"}:
-            # Compute SASA of all protein atoms in monomer intact complex
             prot_sasa = compute_sasa_points(comb_c, comb_r, list(range(len(p_coords))))
             exit_pt = l_coords[best_i]
+            anc_name = PROTAC_ANCHOR_ATOMS[pid]
+            anc_idx = [i for i, m in enumerate(l_meta) if m["atom_name"] == anc_name][0]
+            anc_pt = l_coords[anc_idx]
             lys_resnums = sorted({m["resseq"] for m in p_meta if m["resname"] == "LYS"})
             for rnum in lys_resnums:
                 idxs = [i for i, m in enumerate(p_meta) if m["resseq"] == rnum]
@@ -427,20 +503,25 @@ def main() -> None:
                 nz_sasa = float(prot_sasa[nz_idxs[0]]) if nz_resolved else np.nan
                 anchor_pt = p_coords[nz_idxs[0]] if nz_resolved else (p_coords[ca_idxs[0]] if ca_idxs else p_coords[idxs[0]])
                 dist_exit = float(np.linalg.norm(anchor_pt - exit_pt))
+                dist_protac_anc = float(np.linalg.norm(anchor_pt - anc_pt))
                 dist_lig = float(np.min(np.linalg.norm(l_coords - anchor_pt, axis=1)))
                 ub_eligible = (sc_sasa >= 40.0) and (dist_exit <= 30.0)
+                ub_eligible_anc = (sc_sasa >= 40.0) and (dist_protac_anc <= 30.0)
                 lysine_rows.append(
                     {
                         "pdb_id": pid,
                         "ligand_ccd": lig_ccd,
+                        "protac_anchor_atom": anc_name,
                         "lys_residue": f"K{rnum}",
                         "resseq": rnum,
                         "nz_resolved": nz_resolved,
                         "sc_sasa_A2": round(sc_sasa, 2),
                         "nz_sasa_A2": round(nz_sasa, 2) if nz_resolved else np.nan,
                         "dist_to_top_exit_A": round(dist_exit, 2),
+                        "dist_to_protac_anchor_A": round(dist_protac_anc, 2),
                         "min_dist_to_ligand_A": round(dist_lig, 2),
                         "ub_accessible_sc40_30A": ub_eligible,
+                        "ub_accessible_anchor_sc40_30A": ub_eligible_anc,
                     }
                 )
 

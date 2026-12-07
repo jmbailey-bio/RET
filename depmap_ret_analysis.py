@@ -210,50 +210,72 @@ def fetch_ensembl_ret_exons() -> list[dict[str, Any]]:
     ]
 
 
-def fetch_cellosaurus(rrid: str) -> dict[str, Any]:
+def fetch_cellosaurus(rrid: str, expected_name: str | None = None) -> dict[str, Any]:
     if not rrid or str(rrid).lower() == "nan":
-        return {"rrid": "", "name": "", "disease": "", "problematic": "", "mutations": ""}
+        return {"rrid": "", "name": "", "disease": "", "problematic": "", "mutations": "None_Annotated"}
     cpath = CACHE_DIR / f"cellosaurus_{rrid}.json"
     if cpath.exists():
         payload = json.loads(cpath.read_text(encoding="utf-8"))
     else:
         resp = requests.get(CELLOSAURUS_API.format(rrid=rrid), timeout=20)
         if resp.status_code != 200:
-            return {"rrid": rrid, "name": "", "disease": "", "problematic": f"HTTP_{resp.status_code}", "mutations": ""}
+            return {"rrid": rrid, "name": "", "disease": "", "problematic": f"HTTP_{resp.status_code}", "mutations": "None_Annotated"}
         payload = resp.json()
         cpath.write_text(json.dumps(payload), encoding="utf-8")
         time.sleep(0.15)
     cl_list = payload.get("Cellosaurus", {}).get("cell-line-list", [])
     if not cl_list:
-        return {"rrid": rrid, "name": "", "disease": "", "problematic": "", "mutations": ""}
+        return {"rrid": rrid, "name": "", "disease": "", "problematic": "", "mutations": "None_Annotated"}
     cl = cl_list[0]
     name = ""
+    all_names: list[str] = []
     for n in cl.get("name-list", []):
+        val = str(n.get("value", ""))
+        if val:
+            all_names.append(val)
         if n.get("type") == "identifier":
-            name = n.get("value", "")
-            break
-    diseases = [d.get("value", "") for d in cl.get("disease-list", [])]
+            name = val
+    if expected_name:
+        def _norm(s: str) -> str:
+            return "".join(ch for ch in s.upper() if ch.isalnum())
+        if _norm(expected_name) not in {_norm(x) for x in all_names}:
+            raise ValueError(
+                f"Cellosaurus RRID mismatch for expected '{expected_name}': {rrid} resolved to '{name}' ({all_names})"
+            )
+    # Cellosaurus REST JSON uses 'label' in disease-list and HGNC entries in sequence-variation xref-list
+    diseases = [d.get("label") or d.get("value", "") for d in cl.get("disease-list", [])]
+    diseases = [d for d in dict.fromkeys(diseases) if d]
     probs = [
         c.get("value", "")
         for c in cl.get("comment-list", [])
         if c.get("category") == "Problematic cell line"
     ]
+    focus_genes = {"RET", "BRAF", "NRAS", "KRAS", "HRAS", "TP53", "PIK3CA", "CCDC6", "KIF5B", "TERT", "ALK", "PTEN"}
     muts = []
     for sv in cl.get("sequence-variation-list", []) or []:
-        genes = [g.get("value", "") for g in sv.get("gene-list", []) or []]
-        if any(g in {"RET", "BRAF", "NRAS", "KRAS", "HRAS", "TP53", "PIK3CA", "CCDC6", "KIF5B", "TERT"} for g in genes):
-            muts.append(f"{'/'.join(genes)}:{sv.get('mutation-description', '')}")
+        genes = [
+            x.get("label", "")
+            for x in sv.get("xref-list", []) or []
+            if x.get("database") == "HGNC" and x.get("label")
+        ]
+        if not genes:
+            genes = [g.get("value", "") for g in sv.get("gene-list", []) or [] if g.get("value")]
+        if any(g in focus_genes for g in genes):
+            desc = sv.get("mutation-description", "")
+            entry = f"{'/'.join(dict.fromkeys(genes))}:{desc}" if desc else "/".join(dict.fromkeys(genes))
+            if entry not in muts:
+                muts.append(entry)
     return {
         "rrid": rrid,
         "name": name,
         "disease": "; ".join(diseases),
         "problematic": "; ".join(probs) if probs else "None",
-        "mutations": "; ".join(muts[:6]),
+        "mutations": "; ".join(muts[:8]) if muts else "None_Annotated",
     }
 
 
 def rank_biserial(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
-    """Two-sided Mann-Whitney U and rank-biserial correlation r = 1 - 2U/(n1*n2).
+    """Two-sided Mann-Whitney U and rank-biserial correlation r = 2U/(n1*n2) - 1.
     Negative r means group x is MORE negative (more essential) than group y.
     """
     x = x[~np.isnan(x)]
@@ -283,44 +305,57 @@ def main() -> None:
     ce_df = pd.read_csv(ce_path)
     common_essentials = {str(x).split(" ")[0] for x in ce_df.iloc[:, 0].dropna()}
 
-    # 1. Exon-12 RET CRISPR sgRNA Blindspot Audit
+    # 1. Exon-12 RET CRISPR sgRNA Blindspot Audit (emitting 1 row per physical protospacer,
+    # including BOTH sgRNA and sgRNA2 of dual-guide Humagne constructs!)
     exons = fetch_ensembl_ret_exons()
     exon12 = [e for e in exons if e["exon_num"] == 12][0]
     ex12_start = exon12["start"]
     sgrna_rows = []
+    n_library_rows = 0
     for lib_name, gpath in [("Avana", avana_path), ("Humagne", humagne_path), ("KY", ky_path)]:
         gdf = pd.read_csv(gpath)
         sub = gdf[gdf["Gene"].astype(str).str.startswith("RET ")]
-        for _, gr in sub.iterrows():
-            ga = str(gr["GenomeAlignment"])
-            parts = ga.split("_")
-            chrom, pos, strand = parts[0], int(parts[1]), parts[2]
-            hit_exons = [e["exon_num"] for e in exons if e["start"] - 50 <= pos <= e["end"] + 50]
-            ex_num = hit_exons[0] if hit_exons else None
-            delta_bp = pos - ex12_start
-            upstream = pos < ex12_start
-            domain = "Extracellular/Juxtamembrane (Deleted in Canonical RET Fusions)" if upstream else "Intracellular Kinase Domain (Retained in RET Fusions)"
-            sgrna_rows.append(
-                {
-                    "library": lib_name,
-                    "sgRNA": gr["sgRNA"],
-                    "genome_alignment_grch38": ga,
-                    "chr": chrom,
-                    "position_grch38": pos,
-                    "strand": strand,
-                    "ret_exon_ENST00000355710": ex_num,
-                    "exon12_fusion_breakpoint_grch38": ex12_start,
-                    "delta_vs_exon12_bp": delta_bp,
-                    "position_relative_to_exon12": "Upstream (<Exon 12)" if upstream else "Downstream (>=Exon 12)",
-                    "protein_region": domain,
-                    "used_by_chronos": bool(gr.get("UsedByChronos", True)),
-                    "drop_reason": "" if pd.isna(gr.get("DropReason")) else str(gr.get("DropReason")),
-                }
-            )
+        for row_idx, (_, gr) in enumerate(sub.iterrows(), 1):
+            n_library_rows += 1
+            construct_id = f"{lib_name}_{gr.get('Set', 'std')}_{row_idx}" if "Set" in gdf.columns and pd.notna(gr.get("Set")) else f"{lib_name}_{row_idx}"
+            guide_pairs = [("sgRNA1", gr["sgRNA"], gr["GenomeAlignment"])]
+            if "sgRNA2" in gdf.columns and pd.notna(gr.get("sgRNA2")) and pd.notna(gr.get("GenomeAlignment2")):
+                guide_pairs.append(("sgRNA2", gr["sgRNA2"], gr["GenomeAlignment2"]))
+            for slot, seq, ga_raw in guide_pairs:
+                ga = str(ga_raw)
+                parts = ga.split("_")
+                chrom, pos, strand = parts[0], int(parts[1]), parts[2]
+                hit_exons = [e["exon_num"] for e in exons if e["start"] - 50 <= pos <= e["end"] + 50]
+                ex_num = hit_exons[0] if hit_exons else None
+                delta_bp = pos - ex12_start
+                upstream = pos < ex12_start
+                domain = "Extracellular/Juxtamembrane (Deleted in Canonical RET Fusions)" if upstream else "Intracellular Kinase Domain (Retained in RET Fusions)"
+                sgrna_rows.append(
+                    {
+                        "library": lib_name,
+                        "construct_id": construct_id,
+                        "guide_slot": slot,
+                        "sgRNA": str(seq),
+                        "genome_alignment_grch38": ga,
+                        "chr": chrom,
+                        "position_grch38": pos,
+                        "strand": strand,
+                        "ret_exon_ENST00000355710": ex_num,
+                        "exon12_fusion_breakpoint_grch38": ex12_start,
+                        "delta_vs_exon12_bp": delta_bp,
+                        "position_relative_to_exon12": "Upstream (<Exon 12)" if upstream else "Downstream (>=Exon 12)",
+                        "protein_region": domain,
+                        "used_by_chronos": bool(gr.get("UsedByChronos", True)),
+                        "drop_reason": "" if pd.isna(gr.get("DropReason")) else str(gr.get("DropReason")),
+                    }
+                )
     sgrna_df = pd.DataFrame(sgrna_rows)
     sgrna_df.to_csv(BASE_DIR / "depmap_ret_sgrna_audit.csv", index=False)
     n_up = int((sgrna_df["position_relative_to_exon12"] == "Upstream (<Exon 12)").sum())
-    print(f"RET sgRNA Audit: {n_up}/{len(sgrna_df)} ({100.0*n_up/len(sgrna_df):.1f}%) guides strictly UPSTREAM of Exon 12 (chr10:{ex12_start:,})")
+    print(
+        f"RET sgRNA Audit: {n_up}/{len(sgrna_df)} unique physical protospacers across {n_library_rows} library rows "
+        f"({100.0*n_up/len(sgrna_df):.1f}%) strictly UPSTREAM of Exon 12 (chr10:{ex12_start:,})"
+    )
 
     # 2. Fetch Open Targets 26.09 DepMap essentiality across all 28 genes
     gene_dfs: dict[str, pd.DataFrame] = {}
@@ -349,12 +384,26 @@ def main() -> None:
         how="left",
     )
 
-    # Check RET fusions and hotspot mutations across ALL DepMap 24Q4 models
+    # Check RET fusions, RETREG* false matches, and hotspot mutations across DepMap 24Q4 assay coverage
+    screened_ids = set(base["depmapId"])
+    fus_id_col = fusions.columns[0]
+    n_screened_in_fus = len(screened_ids & set(fusions[fus_id_col]))
     ret_fusions = fusions[fusions["FusionName"].astype(str).str.contains(r"(?:^|--)RET(?:--|$)", regex=True, na=False)]
+    retreg_fusions = fusions[fusions["FusionName"].astype(str).str.contains(r"RETREG\d+", regex=True, na=False)]
     ret_hs_col = [c for c in hotspots.columns if c.startswith("RET ")][0]
     hs_id_col = hotspots.columns[0]
+    n_screened_in_hs = len(screened_ids & set(hotspots[hs_id_col]))
     ret_hs_models = set(hotspots[hotspots[ret_hs_col] > 0][hs_id_col])
-    print(f"DepMap 24Q4 RET kinase fusions: {len(ret_fusions)}; RET hotspot mutants in Model.csv: {sorted(ret_hs_models)}")
+    print(
+        f"DepMap 24Q4 Assay Coverage of N={len(screened_ids)} OT 26.09 models: "
+        f"{int(base['ModelID'].notna().sum())} in Model.csv, {n_screened_in_hs} in Hotspot matrix, "
+        f"{n_screened_in_fus} with >=1 filtered fusion call row."
+    )
+    print(
+        f"DepMap 24Q4 exact RET kinase fusions: {len(ret_fusions)} "
+        f"(unrelated RETREG1/RETREG3 rows: {len(retreg_fusions)}, unique names: {retreg_fusions['FusionName'].nunique()}); "
+        f"RET hotspot mutants in Model.csv: {sorted(ret_hs_models)} (in screened set: {sorted(ret_hs_models & screened_ids)})"
+    )
 
     # Add Chronos for every gene
     for sym, gdf in gene_dfs.items():
@@ -389,16 +438,16 @@ def main() -> None:
     # 3. Cellosaurus audit of ALL 11 screened Thyroid models + canonical unscreened RET models (TT, LC-2/ad, TPC-1, MZ-CRC-1)
     # + top RET-expressing Breast/Neuroblastoma/NSCLC models
     key_models_rows = []
-    # First: canonical unscreened RET models
+    # First: canonical unscreened RET models (verified Cellosaurus RRIDs; MZ-CRC-1 = CVCL_A656!)
     canonical_unscreened = [
         ("ACH-001321", "TT", "Thyroid", "Medullary Thyroid Cancer", "CVCL_1774", "RET p.C634W (Exon 11)", False),
         ("ACH-003472", "CCLF_THYR_0009_T", "Thyroid", "Medullary Thyroid Cancer", "", "MTC (DepMap catalog only)", False),
         ("ACH-002157", "LC-2/ad", "Lung", "Non-Small Cell Lung Cancer", "CVCL_1373", "CCDC6-RET (Exon 12 fusion)", False),
         ("ABSENT_DEPMAP", "TPC-1", "Thyroid", "Papillary Thyroid Cancer", "CVCL_6298", "CCDC6-RET (Exon 12 fusion)", False),
-        ("ABSENT_DEPMAP", "MZ-CRC-1", "Thyroid", "Medullary Thyroid Cancer", "CVCL_A653", "RET p.M918T (Exon 16)", False),
+        ("ABSENT_DEPMAP", "MZ-CRC-1", "Thyroid", "Medullary Thyroid Cancer", "CVCL_A656", "RET p.M918T (Exon 16)", False),
     ]
     for mid, cname, lin, dis, rrid, driver, screened in canonical_unscreened:
-        cs = fetch_cellosaurus(rrid)
+        cs = fetch_cellosaurus(rrid, expected_name=cname if rrid else None)
         key_models_rows.append(
             {
                 "depmap_id": mid,
@@ -406,8 +455,10 @@ def main() -> None:
                 "lineage": lin,
                 "disease": dis,
                 "rrid": rrid,
+                "cellosaurus_identifier": cs["name"],
+                "cellosaurus_disease": cs["disease"],
                 "cellosaurus_problematic": cs["problematic"],
-                "cellosaurus_key_mutations": cs["mutations"] or driver,
+                "cellosaurus_key_mutations": cs["mutations"],
                 "ret_alteration_class": driver,
                 "in_depmap_crispr_26q1": screened,
                 "ret_chronos": np.nan,
@@ -421,22 +472,25 @@ def main() -> None:
             }
         )
 
-    # Second: all 11 screened Thyroid models + top 10 RET-high screened models across Breast/NB/NSCLC
+    # Second: all 11 screened Thyroid models + top 15 RET-high screened models across Breast/NB/NSCLC
     thy_df = base[is_thyroid].sort_values("RET_chronos")
     top_ret_hi = base[is_ret_hi_pan & (~is_thyroid)].sort_values("RET_expr", ascending=False).head(15)
     for _, r in pd.concat([thy_df, top_ret_hi], ignore_index=True).iterrows():
         rrid = "" if pd.isna(r["RRID"]) else str(r["RRID"])
+        cname = r["CellLineName"] if pd.notna(r["CellLineName"]) else r["ot_cellLineName"]
         cs = fetch_cellosaurus(rrid)
         key_models_rows.append(
             {
                 "depmap_id": r["depmapId"],
-                "cell_line": r["CellLineName"] if pd.notna(r["CellLineName"]) else r["ot_cellLineName"],
+                "cell_line": cname,
                 "lineage": r["lineage_clean"],
                 "disease": r["disease_clean"],
                 "rrid": rrid,
+                "cellosaurus_identifier": cs["name"],
+                "cellosaurus_disease": cs["disease"],
                 "cellosaurus_problematic": cs["problematic"],
                 "cellosaurus_key_mutations": cs["mutations"],
-                "ret_alteration_class": "WT RET (Non-MTC Thyroid)" if r["OncotreeLineage"] == "Thyroid" else "WT RET High-Expression",
+                "ret_alteration_class": "No Identified RET Driver (Non-MTC Thyroid)" if r["OncotreeLineage"] == "Thyroid" else "No Identified RET Driver (High-Expression)",
                 "in_depmap_crispr_26q1": True,
                 "ret_chronos": round(float(r["RET_chronos"]), 4),
                 "ret_expression_log2tpm1": round(float(r["RET_expr"]), 3) if pd.notna(r["RET_expr"]) else np.nan,

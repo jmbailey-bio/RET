@@ -9,6 +9,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -225,23 +226,45 @@ def main() -> None:
     }
 
     meta_rows = [
-        ("GSE261830_LC2ad_Selp48h", "GSE261830", "39495173", "LC-2/ad", "CCDC6-RET (NSCLC)", "Selpercatinib (100 nM, 48 h)", "Acute RET-TKI", 3, 3, "TPM (Welch t + BH-FDR)"),
-        ("GSE261830_TPC1_Selp48h", "GSE261830", "39495173", "TPC-1", "CCDC6-RET (PTC)", "Selpercatinib (100 nM, 48 h)", "Acute RET-TKI", 3, 3, "TPM (Welch t + BH-FDR)"),
-        ("GSE168526_LC2ad_RXDX105", "GSE168526", "33795352", "LC-2/ad", "CCDC6-RET (NSCLC)", "RXDX-105 (100 nM, 24 h)", "Acute RET-TKI", 3, 3, "Raw counts -> CPM (Welch t + BH-FDR)"),
-        ("GSE168526_CUTO22_RXDX105", "GSE168526", "33795352", "CUTO22", "KIF5B-RET (NSCLC)", "RXDX-105 (100 nM, 24 h)", "Acute RET-TKI", 3, 3, "Raw counts -> CPM (Welch t + BH-FDR)"),
-        ("GSE168526_CUTO32_RXDX105", "GSE168526", "33795352", "CUTO32", "KIF5B-RET (NSCLC)", "RXDX-105 (100 nM, 24 h)", "Acute RET-TKI", 3, 3, "Raw counts -> CPM (Welch t + BH-FDR)"),
-        ("GSE211371_TPC1_Pral24h", "GSE211371", "36990046", "TPC-1", "CCDC6-RET (PTC)", "Pralsetinib / BLU-667 (5 uM, 24 h)", "Acute RET-TKI", 2, 2, "TPM/FPKM (Welch t + BH-FDR)"),
-        ("GSE199021_TPC1_BLU6864_6h", "GSE199021", "35510953", "TPC-1", "CCDC6-RET (PTC)", "BLU6864 selective RETi (6 h)", "Acute RET-TKI", 2, 2, "Author DESeq2 (Wald + BH-FDR)"),
-        ("GSE211371_TPC1_PralAdapted", "GSE211371", "36990046", "TPC-1", "CCDC6-RET (PTC)", "Pralsetinib-adapted clones BR8/10/16", "Acquired Resistance", 2, 6, "TPM/FPKM (Welch t + BH-FDR)"),
-        ("GSE199018_TPC1_Combo_FGFRi", "GSE199018", "35510953", "TPC-1", "CCDC6-RET (PTC)", "BLU6864 + BGJ398 (FGFRi) vs BLU6864 (24 h)", "Bypass Combination", 2, 2, "Author DESeq2 (Wald + BH-FDR)"),
-        ("GSE98030_LC2ad_PonatRes", "GSE98030", "28500237", "LC-2/ad", "CCDC6-RET (NSCLC)", "Ponatinib-resistant PR1/PR2 vs Parental", "Acquired Resistance", 3, 6, "FPKM (Welch t + BH-FDR)"),
+        ("GSE261830_LC2ad_Selp48h", "GSE261830", "39495173", "LC-2/ad", "CCDC6-RET (NSCLC)", "Selpercatinib (100 nM, 48 h)", "Acute RET-TKI", 3, 3, 6, "None", "TPM (Welch t + BH-FDR)"),
+        ("GSE261830_TPC1_Selp48h", "GSE261830", "39495173", "TPC-1", "CCDC6-RET (PTC)", "Selpercatinib (100 nM, 48 h)", "Acute RET-TKI", 3, 3, 6, "None", "TPM (Welch t + BH-FDR)"),
+        ("GSE168526_LC2ad_RXDX105", "GSE168526", "33795352", "LC-2/ad", "CCDC6-RET (NSCLC)", "RXDX-105 (100 nM, 24 h)", "Acute RET-TKI", 3, 3, 6, "None", "Raw counts -> CPM (Welch t + BH-FDR)"),
+        ("GSE168526_CUTO22_RXDX105", "GSE168526", "33795352", "CUTO22", "KIF5B-RET (NSCLC)", "RXDX-105 (100 nM, 24 h)", "Acute RET-TKI", 3, 3, 6, "None", "Raw counts -> CPM (Welch t + BH-FDR)"),
+        ("GSE168526_CUTO32_RXDX105", "GSE168526", "33795352", "CUTO32", "KIF5B-RET (NSCLC)", "RXDX-105 (100 nM, 24 h)", "Acute RET-TKI", 3, 3, 6, "None", "Raw counts -> CPM (Welch t + BH-FDR)"),
+        ("GSE211371_TPC1_Pral24h", "GSE211371", "36990046", "TPC-1", "CCDC6-RET (PTC)", "Pralsetinib / BLU-667 (5 uM, 24 h)", "Acute RET-TKI", 2, 2, 4, "Shares P_1,P_2 controls with PralAdapted", "TPM/FPKM (Welch t + BH-FDR)"),
+        ("GSE199021_TPC1_BLU6864_6h", "GSE199021", "35510953", "TPC-1", "CCDC6-RET (PTC)", "BLU6864 selective RETi (6 h)", "Acute RET-TKI", 2, 2, 4, "None", "Author DESeq2 (Wald + BH-FDR)"),
+        ("GSE211371_TPC1_PralAdapted", "GSE211371", "36990046", "TPC-1", "CCDC6-RET (PTC)", "Pralsetinib-adapted clones BR8/10/16", "Acquired Resistance", 2, 6, 6, "Reuses P_1,P_2 controls (+6 unique clone profiles); pooled 3 clones x 2 reps", "TPM/FPKM (Welch t + BH-FDR)"),
+        ("GSE199018_TPC1_Combo_FGFRi", "GSE199018", "35510953", "TPC-1", "CCDC6-RET (PTC)", "BLU6864 + BGJ398 (FGFRi) vs BLU6864 (24 h)", "Bypass Combination", 2, 2, 4, "None", "Author DESeq2 (Wald + BH-FDR)"),
+        ("GSE98030_LC2ad_PonatRes", "GSE98030", "28500237", "LC-2/ad", "CCDC6-RET (NSCLC)", "Ponatinib-resistant PR1/PR2 vs Parental", "Acquired Resistance", 3, 6, 9, "Pooled 2 resistant lines (PR1, PR2) x 3 reps", "FPKM (Welch t + BH-FDR)"),
     ]
     meta_df = pd.DataFrame(
         meta_rows,
-        columns=["contrast_id", "gse", "pmid", "cell_line", "ret_driver", "treatment", "contrast_class", "n_ctrl", "n_trt", "method"],
+        columns=[
+            "contrast_id", "gse", "pmid", "cell_line", "ret_driver", "treatment",
+            "contrast_class", "n_ctrl", "n_trt", "n_unique_profiles_added", "design_notes", "method",
+        ],
     )
     meta_df["n_expressed_genes"] = [len(contrasts[cid]) for cid in meta_df["contrast_id"]]
     meta_df.to_csv(BASE_DIR / "geo_ret_cohort_metadata.csv", index=False)
+    print(
+        f"Unique GEO profiles across 5 publications / 6 GSE accessions / 4 parental cell lines: "
+        f"N = {int(meta_df['n_unique_profiles_added'].sum())} (arm-membership sum = {int((meta_df['n_ctrl'] + meta_df['n_trt']).sum())}, "
+        f"2 shared GSE211371 controls P_1/P_2)"
+    )
+
+    # Clone-specific sensitivity check for GSE211371 (R8, R10, R16) and GSE98030 (PR1, PR2)
+    print("\n=== Clone-Specific Resistance Sensitivity (Individual Clones vs Parental) ===")
+    clone_checks = [
+        ("GSE211371_R8", g211_mat, ["P_1", "P_2"], ["R8_1", "R8_2"]),
+        ("GSE211371_R10", g211_mat, ["P_1", "P_2"], ["R10_1", "R10_2"]),
+        ("GSE211371_R16", g211_mat, ["P_1", "P_2"], ["R16_1", "R16_2"]),
+        ("GSE98030_PR1", g980, ["LC2_A", "LC2_B", "LC2_C"], ["PR1_A", "PR1_B", "PR1_C"]),
+        ("GSE98030_PR2", g980, ["LC2_A", "LC2_B", "LC2_C"], ["PR2_A", "PR2_B", "PR2_C"]),
+    ]
+    for cl_label, mat_src, ccols, tcols in clone_checks:
+        cdf = welch_de_matrix(mat_src, ccols, tcols, is_raw_counts=False)
+        vals = {g: round(float(cdf.loc[g, "log2fc"]), 2) if g in cdf.index else np.nan for g in ["CCN1", "EGFR", "AXL", "ERBB3", "BCL2L1"]}
+        print(f"  {cl_label:15s}: {vals}")
 
     # 1. Build curated panel summary CSV (long format + local & global BH-FDR)
     panel_rows: list[dict[str, Any]] = []
@@ -358,15 +381,40 @@ def main() -> None:
             )
 
     audit_df = pd.DataFrame(audit_rows)
-    # Add BH-FDR across the 35 run x contrast tests for deg_p005_binom_p and all_binom_p
+    # Add BH-FDR across the run x contrast tests using regex suffix replacement so '_p' in 'p005' is NEVER corrupted!
     for pcol in ["all_binom_p", "deg_p005_binom_p", "deg_fdr005_binom_p"]:
         vals = audit_df[pcol].to_numpy(dtype=float)
         mask = ~np.isnan(vals)
         q = np.full_like(vals, np.nan)
         if mask.sum() > 0:
             q[mask] = multipletests(vals[mask], method="fdr_bh")[1]
-        audit_df[pcol.replace("_p", "_bh_fdr_q")] = q
+        qcol = re.sub(r"_p$", "_bh_fdr_q", pcol)
+        audit_df[qcol] = q
     audit_df.to_csv(BASE_DIR / "cellgemma_ret_concordance_audit.csv", index=False)
+
+    # Head-to-head matched-gene audit & CellGemma cell-cycle attractor decomposition
+    print("\n=== CellGemma Matched-Gene & Conflicting-Token Forensics ===")
+    lc2_df = contrasts["GSE261830_LC2ad_Selp48h"]
+    lc2_degs = set(lc2_df[(lc2_df["log2fc"].abs() >= 0.5) & (lc2_df["p_value"] < 0.05)].index)
+    p_protac = cg["runs"]["RET PROTAC degrader"]["parsed_directions"]
+    p_selp = cg["runs"]["selpercatinib"]["parsed_directions"]
+    shared_degs = sorted((set(p_protac) & set(p_selp)) & lc2_degs)
+    ok_protac = sum(1 for g in shared_degs if (p_protac[g] > 0 and lc2_df.loc[g, "log2fc"] > 0) or (p_protac[g] < 0 and lc2_df.loc[g, "log2fc"] < 0))
+    ok_selp = sum(1 for g in shared_degs if (p_selp[g] > 0 and lc2_df.loc[g, "log2fc"] > 0) or (p_selp[g] < 0 and lc2_df.loc[g, "log2fc"] < 0))
+    print(f"  Matched-gene LC-2/ad Selp 48h nominal DEGs predicted by BOTH RET PROTAC & selpercatinib: n = {len(shared_degs)} ({shared_degs})")
+    print(f"    RET PROTAC concordant: {ok_protac}/{len(shared_degs)}; selpercatinib concordant: {ok_selp}/{len(shared_degs)}")
+    for rname, rdata in cg["runs"].items():
+        raw_txt = rdata.get("raw_output") or rdata.get("raw_prediction") or ""
+        toks = [t.strip() for t in raw_txt.split() if t.strip() and t.strip()[0] in "+-"]
+        seen: dict[str, int] = {}
+        conflicts: set[str] = set()
+        for t in toks:
+            s = 1 if t[0] == "+" else -1
+            g = t[1:]
+            if g in seen and seen[g] != s:
+                conflicts.add(g)
+            seen[g] = s
+        print(f"  Token audit [{rname}]: raw={len(toks)}, unique={len(seen)}, opposing_sign_conflicts={len(conflicts)} {sorted(conflicts)}")
 
     # Print key findings
     print("\n=== Cohort Metadata ===")
@@ -401,15 +449,16 @@ def main() -> None:
     }
     print(piv.loc[ordered_genes, acute_order].rename(columns=short_cols).round(2).to_string())
 
-    print("\n=== CellGemma 5-Run Empirical Concordance Summary (Mean across 7 Acute RET-TKI Contrasts) ===")
+    print("\n=== CellGemma 5-Run Empirical Concordance Summary (Mean across Nonempty Acute RET-TKI Contrasts) ===")
     agg = audit_df.groupby("cellgemma_run", sort=False).agg(
+        n_responsive_deg_contrasts=("deg_p005_concordance_pct", lambda s: int(s.notna().sum())),
         mean_all_conc=("all_concordance_pct", "mean"),
         mean_deg_p005_conc=("deg_p005_concordance_pct", "mean"),
         mean_deg_fdr005_conc=("deg_fdr005_concordance_pct", "mean"),
         mapk_dn_of10=("canonical_mapk_dn_recalled_of_10", "first"),
         p53_up_of8=("p53_axis_up_predicted_of_8", "first"),
         rpl_up_n=("rpl_rps_pred_up_n", "first"),
-        rpl_up_med_lfc=("rpl_rps_pred_up_empirical_med_lfc", "mean"),
+        rpl_up_mean_of_meds=("rpl_rps_pred_up_empirical_med_lfc", "mean"),
     )
     print(agg.round(2).to_string())
     print("\n=== CellGemma Detailed Concordance on GSE261830 (Selpercatinib) & GSE211371 (Pralsetinib) & GSE199021 (BLU6864) ===")

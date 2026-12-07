@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use this study, data, or reproducible code, please cite it as below."
 type: software
-title: "Functional Genomics Blindspots, Multi-Cohort Transcriptomics, Indication-Stratified Pharmacovigilance, and G810R/V804M-Compatible PROTAC Architecture for Oncogenic RET"
+title: "Functional Genomics Blindspots, Multi-Cohort Transcriptomics, Indication-Stratified Pharmacovigilance, and Structure-Guided PROTAC Design Hypotheses for Oncogenic RET"
 authors:
   - family-names: "Bailey"
     given-names: "Jacob M."

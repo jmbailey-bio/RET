@@ -7,6 +7,7 @@ Weber/Notoriety Trend Audit, and Verbatim 2025-2026 NIH DailyMed FDA Label Audit
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import math
 import re
@@ -78,7 +79,7 @@ COMED_PATTERNS: dict[str, re.Pattern[str]] = {
         r"AZITHROMYCIN|ZITHROMAX|CLARITHROMYCIN|LEVOFLOXACIN|LEVAQUIN|MOXIFLOXACIN|AVELOX|CIPROFLOXACIN|"
         r"FLUCONAZOLE|METHADONE|CHLORPROMAZINE|DOMPERIDONE|HYDROXYCHLOROQUINE|CHLOROQUINE|FLECAINIDE)\b"
     ),
-    # Sensitivity QTc co-meds EXCLUDING Class IA/III antiarrhythmics (isolating non-antiarrhythmic QTc DDI)
+    # Sensitivity QTc co-meds EXCLUDING Class IA/IC/III antiarrhythmics (isolating non-antiarrhythmic QTc DDI; note flecainide is Class IC)
     "qtc_no_class3": re.compile(
         r"\b(ONDANSETRON|ZOFRAN|GRANISETRON|HALOPERIDOL|HALDOL|CITALOPRAM|CELEXA|ESCITALOPRAM|LEXAPRO|"
         r"AZITHROMYCIN|ZITHROMAX|CLARITHROMYCIN|LEVOFLOXACIN|LEVAQUIN|MOXIFLOXACIN|AVELOX|CIPROFLOXACIN|"
@@ -270,12 +271,19 @@ def parse_age_years(age_str: str, unit_str: str) -> float | None:
 
 def parse_date_int(dt_str: str) -> int | None:
     s = dt_str.strip()
-    return int(s) if len(s) == 8 and s.isdigit() else None
+    if len(s) != 8 or not s.isdigit():
+        return None
+    try:
+        dt.date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+    except ValueError:
+        return None
+    return int(s)
 
 
 def compute_ror_fisher(a: int, b: int, c: int, d: int) -> dict[str, Any]:
-    """Exact 2x2 ROR (95% CI), WHO IC025, and two-sided Fisher's exact p.
-    Suppresses Haldane a=0 inflation by returning None when a==0 or c==0.
+    """Exact 2x2 ROR (95% CI), Information Component normal-approximation lower bound (IC025_approx),
+    and two-sided Fisher's exact p. Suppresses Haldane a=0 inflation by returning None when a==0 or c==0.
+    Note: IC025_approx = log2[(a+0.5)/(E+0.5)] - 1.96 * SE_delta (descriptive normal approximation, not posterior MCMC).
     """
     _, pval = fisher_exact([[a, b], [c, d]], alternative="two-sided")
     n_drug = a + b
@@ -481,10 +489,16 @@ def main() -> None:
     pid_aes: dict[int, set[str]] = defaultdict(set)
     pid_comeds: dict[int, set[str]] = defaultdict(set)
     pid_death: set[int] = set()
-    # For THER temporal overlap verification on focal cases: pid -> {drug_key: [(start, end), ...]}
+    # For THER temporal overlap verification on focal cases: retain ALL valid (start, end) intervals per drug sequence
     pid_focal_seqs: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    pid_focal_ps_seqs: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     pid_comed_seqs: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    pid_ther_dates: dict[int, dict[str, tuple[int | None, int | None]]] = defaultdict(dict)
+    pid_ther_dates: dict[int, dict[str, list[tuple[int | None, int | None]]]] = defaultdict(lambda: defaultdict(list))
+    # Drug-sequence-linked indication audit for focal PS cases
+    pid_indi_by_seq: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    pid_all_indi: dict[int, set[str]] = defaultdict(set)
+    # Blinded cabozantinib/XL184 SS audit counter
+    blinded_cabo_ss_pids: set[int] = set()
 
     # Stratum AE totals (for NSCLC_Only, Thyroid_MTC_Only, MTC_Only denominators)
     nsclc_ae_counts: Counter[str] = Counter()
@@ -509,12 +523,60 @@ def main() -> None:
         q_focal_pids: set[int] = set()
 
         with zipfile.ZipFile(zp) as zf:
-            # 2a. INDI: classify NSCLC_Only, Thyroid_MTC_Only, MTC_Only with strict zero-leakage exclusions
+            # 2a. DRUG first: identify focal PS/SS cases + all-role co-medications so INDI only buffers focal cases
+            drug_m = find_member(zf, "DRUG")
+            if drug_m:
+                with zf.open(drug_m) as fh:
+                    hdr = fh.readline().decode("utf-8", errors="replace").strip().lower().split("$")
+                    idx_pid = hdr.index("primaryid")
+                    idx_seq = hdr.index("drug_seq")
+                    idx_role = hdr.index("role_cod")
+                    idx_name = hdr.index("drugname")
+                    idx_ai = hdr.index("prod_ai") if "prod_ai" in hdr else -1
+                    q_comed_tmp: dict[int, list[tuple[str, str]]] = defaultdict(list)
+                    for raw in fh:
+                        parts = raw.decode("utf-8", errors="replace").rstrip("\r\n").split("$")
+                        if len(parts) <= max(idx_pid, idx_seq, idx_role, idx_name):
+                            continue
+                        try:
+                            pid = int(parts[idx_pid].strip())
+                        except ValueError:
+                            continue
+                        if pid not in act:
+                            continue
+                        role = parts[idx_role].strip().upper()
+                        seq = parts[idx_seq].strip()
+                        dtxt = parts[idx_name].strip().upper()
+                        if idx_ai >= 0 and idx_ai < len(parts) and parts[idx_ai].strip():
+                            dtxt = dtxt + " " + parts[idx_ai].strip().upper()
+
+                        if role in {"PS", "SS"}:
+                            if role == "SS" and "BLIND" in dtxt and ("CABOZANTINIB" in dtxt or "XL184" in dtxt or "XL-184" in dtxt):
+                                blinded_cabo_ss_pids.add(pid)
+                            for dk, pat in DRUG_PATTERNS.items():
+                                if pat.search(dtxt):
+                                    focal_any_suspect_pids[dk].add(pid)
+                                    q_focal_pids.add(pid)
+                                    pid_focal_seqs[pid][dk].add(seq)
+                                    if role == "PS":
+                                        focal_ps_pids[dk].add(pid)
+                                        pid_focal_ps_seqs[pid][dk].add(seq)
+                        for ck, cpat in COMED_PATTERNS.items():
+                            if cpat.search(dtxt):
+                                q_comed_tmp[pid].append((ck, seq))
+                    for pid in q_focal_pids:
+                        for ck, seq in q_comed_tmp.get(pid, []):
+                            pid_comeds[pid].add(ck)
+                            pid_comed_seqs[pid][ck].add(seq)
+            focal_all_pids.update(q_focal_pids)
+
+            # 2b. INDI: classify NSCLC_Only, Thyroid_MTC_Only, MTC_Only (0 mutual overlap between NSCLC and Thyroid)
             indi_m = find_member(zf, "INDI")
             if indi_m:
                 with zf.open(indi_m) as fh:
                     hdr = fh.readline().decode("utf-8", errors="replace").strip().lower().split("$")
                     idx_pid = hdr.index("primaryid")
+                    idx_dseq = hdr.index("indi_drug_seq") if "indi_drug_seq" in hdr else -1
                     idx_pt = hdr.index("indi_pt")
                     for raw in fh:
                         parts = raw.decode("utf-8", errors="replace").rstrip("\r\n").split("$")
@@ -539,6 +601,12 @@ def main() -> None:
                                 q_mtc_inc.add(pid)
                         if THYROID_EXCLUDE_RE.search(pt):
                             q_thy_exc.add(pid)
+                        if pid in q_focal_pids:
+                            pid_all_indi[pid].add(pt)
+                            if idx_dseq >= 0 and idx_dseq < len(parts):
+                                dseq = parts[idx_dseq].strip()
+                                if dseq:
+                                    pid_indi_by_seq[pid][dseq].add(pt)
 
             q_nsclc_clean = q_nsclc_inc - q_nsclc_exc
             q_thy_clean = q_thy_inc - q_thy_exc
@@ -550,57 +618,12 @@ def main() -> None:
             audit_excl["mtc_raw_candidates"] += len(q_mtc_inc)
             audit_excl["mtc_excluded_cross_or_benign"] += len(q_mtc_inc & q_thy_exc)
 
-            # Zero-leakage sanity assertion: NSCLC_Only and Thyroid_MTC_Only MUST be strictly disjoint!
-            assert len(q_nsclc_clean & q_thy_clean) == 0, "Stratum leakage detected between NSCLC_Only and Thyroid_MTC_Only!"
+            # Mutual disjointness sanity assertion: NSCLC_Only and Thyroid_MTC_Only MUST share 0 cases
+            assert len(q_nsclc_clean & q_thy_clean) == 0, "Stratum overlap detected between NSCLC_Only and Thyroid_MTC_Only!"
 
             nsclc_pids.update(q_nsclc_clean)
             thyroid_pids.update(q_thy_clean)
             mtc_pids.update(q_mtc_clean)
-
-            # 2b. DRUG: identify Primary Suspect focal drugs + all-role co-medications
-            drug_m = find_member(zf, "DRUG")
-            if drug_m:
-                with zf.open(drug_m) as fh:
-                    hdr = fh.readline().decode("utf-8", errors="replace").strip().lower().split("$")
-                    idx_pid = hdr.index("primaryid")
-                    idx_seq = hdr.index("drug_seq")
-                    idx_role = hdr.index("role_cod")
-                    idx_name = hdr.index("drugname")
-                    idx_ai = hdr.index("prod_ai") if "prod_ai" in hdr else -1
-                    # Keep track of focal cases in this quarter first, then record comeds for focal cases
-                    q_comed_tmp: dict[int, list[tuple[str, str]]] = defaultdict(list)
-                    for raw in fh:
-                        parts = raw.decode("utf-8", errors="replace").rstrip("\r\n").split("$")
-                        if len(parts) <= max(idx_pid, idx_seq, idx_role, idx_name):
-                            continue
-                        try:
-                            pid = int(parts[idx_pid].strip())
-                        except ValueError:
-                            continue
-                        if pid not in act:
-                            continue
-                        role = parts[idx_role].strip().upper()
-                        seq = parts[idx_seq].strip()
-                        dtxt = parts[idx_name].strip().upper()
-                        if idx_ai >= 0 and idx_ai < len(parts) and parts[idx_ai].strip():
-                            dtxt = dtxt + " " + parts[idx_ai].strip().upper()
-
-                        if role in {"PS", "SS"}:
-                            for dk, pat in DRUG_PATTERNS.items():
-                                if pat.search(dtxt):
-                                    focal_any_suspect_pids[dk].add(pid)
-                                    q_focal_pids.add(pid)
-                                    pid_focal_seqs[pid][dk].add(seq)
-                                    if role == "PS":
-                                        focal_ps_pids[dk].add(pid)
-                        for ck, cpat in COMED_PATTERNS.items():
-                            if cpat.search(dtxt):
-                                q_comed_tmp[pid].append((ck, seq))
-                    for pid in q_focal_pids:
-                        for ck, seq in q_comed_tmp.get(pid, []):
-                            pid_comeds[pid].add(ck)
-                            pid_comed_seqs[pid][ck].add(seq)
-            focal_all_pids.update(q_focal_pids)
 
             # 2c. REAC: collect matched AE clusters per case (set per pid so duplicate PTs in one case count once)
             reac_m = find_member(zf, "REAC")
@@ -679,7 +702,7 @@ def main() -> None:
                             sdt = parse_date_int(parts[idx_sdt])
                             edt = parse_date_int(parts[idx_edt])
                             if sdt is not None or edt is not None:
-                                pid_ther_dates[pid][seq] = (sdt, edt)
+                                pid_ther_dates[pid][seq].append((sdt, edt))
 
     print("Pass 2 complete!")
     print(f"  Global deduplicated FAERS cases: N = {total_global_cases:,}")
@@ -725,6 +748,8 @@ def main() -> None:
                     "strict_chylothorax_n": sum(1 for p in yr_pids if "strict_chylothorax_chylous" in pid_aes.get(p, set())),
                     "strict_qtc_tdp_n": sum(1 for p in yr_pids if "strict_qtc_tdp" in pid_aes.get(p, set())),
                     "hypersensitivity_n": sum(1 for p in yr_pids if "hypersensitivity_reaction" in pid_aes.get(p, set())),
+                    "hepatotoxicity_n": sum(1 for p in yr_pids if "hepatotoxicity_dili" in pid_aes.get(p, set())),
+                    "serious_opportunistic_infections_n": sum(1 for p in yr_pids if "serious_opportunistic_infections" in pid_aes.get(p, set())),
                 }
             )
     demo_df = pd.DataFrame(demo_rows)
@@ -786,17 +811,20 @@ def main() -> None:
     # 5. Strictly Disjoint (0-overlap) Real-World Fisher DDI Suite + Explicit THER Temporal Overlap Verification
     def check_ther_overlap(pid: int, drug_key: str, comed_key: str) -> tuple[bool, bool]:
         """Return (both_have_explicit_start_and_end, intervals_overlap).
-        Strictly requires BOTH explicit 8-digit start_dt AND end_dt for both drugs!
+        Strictly requires BOTH explicit calendar-valid 8-digit start_dt AND end_dt for both drugs,
+        evaluating ALL retained intervals per drug sequence without overwriting!
         """
         td = pid_ther_dates.get(pid, {})
         d_iv = []
         for s in pid_focal_seqs.get(pid, {}).get(drug_key, set()):
-            if s in td and td[s][0] is not None and td[s][1] is not None and td[s][0] <= td[s][1]:
-                d_iv.append((td[s][0], td[s][1]))
+            for sdt, edt in td.get(s, []):
+                if sdt is not None and edt is not None and sdt <= edt:
+                    d_iv.append((sdt, edt))
         c_iv = []
         for s in pid_comed_seqs.get(pid, {}).get(comed_key, set()):
-            if s in td and td[s][0] is not None and td[s][1] is not None and td[s][0] <= td[s][1]:
-                c_iv.append((td[s][0], td[s][1]))
+            for sdt, edt in td.get(s, []):
+                if sdt is not None and edt is not None and sdt <= edt:
+                    c_iv.append((sdt, edt))
         if not d_iv or not c_iv:
             return False, False
         for ds, de in d_iv:
@@ -807,25 +835,25 @@ def main() -> None:
 
     ddi_specs = [
         # (ddi_id, stratum_name, stratum_pids, drug, comed, exclude_comed_from_both, ae_cluster, role_mode, clinical_rationale)
-        ("Selp+ICI_Hypersensitivity_Global_PS", "Global", None, "selpercatinib", "ici", None, "hypersensitivity_reaction", "PS", "Post-ICI selpercatinib hypersensitivity (PS only, RETEVMO s5.6)"),
-        ("Selp+ICI_Hypersensitivity_Global_PSSS", "Global", None, "selpercatinib", "ici", None, "hypersensitivity_reaction", "PS_SS", "Post-ICI selpercatinib hypersensitivity (PS+SS dual-suspect sensitivity)"),
-        ("Selp+ICI_Hypersensitivity_NSCLC_PSSS", "NSCLC_Only", nsclc_pids, "selpercatinib", "ici", None, "hypersensitivity_reaction", "PS_SS", "NSCLC-restricted post-ICI selpercatinib hypersensitivity (PS+SS)"),
-        ("Selp+ICI_Hepatotoxicity_Global_PS", "Global", None, "selpercatinib", "ici", None, "hepatotoxicity_dili", "PS", "Post-ICI selpercatinib hepatotoxicity (PS only, RETEVMO s5.1)"),
-        ("Selp+ICI_Hepatotoxicity_Global_PSSS", "Global", None, "selpercatinib", "ici", None, "hepatotoxicity_dili", "PS_SS", "Post-ICI selpercatinib hepatotoxicity (PS+SS sensitivity)"),
-        ("Pral+ICI_Hypersensitivity_Global_PSSS", "Global", None, "pralsetinib", "ici", None, "hypersensitivity_reaction", "PS_SS", "Class comparator: pralsetinib + ICI hypersensitivity (PS+SS)"),
-        ("Pral+ICI_ILD_Global_PSSS", "Global", None, "pralsetinib", "ici", None, "ild_pneumonitis", "PS_SS", "Class comparator: pralsetinib + ICI ILD/pneumonitis (PS+SS, GAVRETO s5.2)"),
-        ("Pral+ICI_Infections_Global_PSSS", "Global", None, "pralsetinib", "ici", None, "serious_opportunistic_infections", "PS_SS", "Class comparator: pralsetinib + ICI serious infections (GAVRETO Boxed Warning)"),
-        ("Selp+PPI_H2RA_EfficacyLoss_Global_PS", "Global", None, "selpercatinib", "ppi_h2ra", None, "efficacy_loss_progression", "PS", "pH-dependent solubility DDI (RETEVMO s7.1)"),
+        ("Selp+ICI_Hypersensitivity_Global_PS", "Global", None, "selpercatinib", "ici", None, "hypersensitivity_reaction", "PS", "Selpercatinib (PS) + any-role ICI (anti-PD-(L)1/CTLA-4) hypersensitivity (RETEVMO s5.6)"),
+        ("Selp+ICI_Hypersensitivity_Global_PSSS", "Global", None, "selpercatinib", "ici", None, "hypersensitivity_reaction", "PS_SS", "Selpercatinib (PS+SS) + any-role ICI hypersensitivity sensitivity"),
+        ("Selp+ICI_Hypersensitivity_NSCLC_PSSS", "NSCLC_Only", nsclc_pids, "selpercatinib", "ici", None, "hypersensitivity_reaction", "PS_SS", "NSCLC-restricted selpercatinib (PS+SS) + any-role ICI hypersensitivity"),
+        ("Selp+ICI_Hepatotoxicity_Global_PS", "Global", None, "selpercatinib", "ici", None, "hepatotoxicity_dili", "PS", "Selpercatinib (PS) + any-role ICI hepatotoxicity (RETEVMO s5.1)"),
+        ("Selp+ICI_Hepatotoxicity_Global_PSSS", "Global", None, "selpercatinib", "ici", None, "hepatotoxicity_dili", "PS_SS", "Selpercatinib (PS+SS) + any-role ICI hepatotoxicity sensitivity"),
+        ("Pral+ICI_Hypersensitivity_Global_PSSS", "Global", None, "pralsetinib", "ici", None, "hypersensitivity_reaction", "PS_SS", "Class comparator: pralsetinib (PS+SS) + any-role ICI hypersensitivity"),
+        ("Pral+ICI_ILD_Global_PSSS", "Global", None, "pralsetinib", "ici", None, "ild_pneumonitis", "PS_SS", "Class comparator: pralsetinib (PS+SS) + any-role ICI ILD/pneumonitis (GAVRETO s5.2)"),
+        ("Pral+ICI_Infections_Global_PSSS", "Global", None, "pralsetinib", "ici", None, "serious_opportunistic_infections", "PS_SS", "Class comparator: pralsetinib (PS+SS) + any-role ICI serious infections (GAVRETO Boxed Warning)"),
+        ("Selp+PPI_H2RA_EfficacyLoss_Global_PS", "Global", None, "selpercatinib", "ppi_h2ra", None, "efficacy_loss_progression", "PS", "pH-dependent solubility co-reporting (RETEVMO s7.1)"),
         ("Selp+PPI_H2RA_EfficacyLoss_NSCLC_PS", "NSCLC_Only", nsclc_pids, "selpercatinib", "ppi_h2ra", None, "efficacy_loss_progression", "PS", "NSCLC-restricted selpercatinib + acid reducer efficacy loss"),
         ("Selp+CYP3Ai_StrictQTc_Global_PSSS", "Global", None, "selpercatinib", "cyp3a_inhibitor", None, "strict_qtc_tdp", "PS_SS", "CYP3A4 inhibition -> selpercatinib QTc prolongation (RETEVMO s7.1)"),
         ("Selp+CYP3Ai_Hepatotoxicity_Global_PSSS", "Global", None, "selpercatinib", "cyp3a_inhibitor", None, "hepatotoxicity_dili", "PS_SS", "CYP3A4 inhibition -> selpercatinib hepatotoxicity"),
         ("Selp+StrongCYP3AInd_EfficacyLoss_PSSS", "Global", None, "selpercatinib", "strong_cyp3a_inducer", None, "efficacy_loss_progression", "PS_SS", "Strict FDA strong CYP3A4 inducer -> selpercatinib efficacy loss"),
         ("Pral+CYP3Ai_Cytopenias_Global_PS", "Global", None, "pralsetinib", "cyp3a_inhibitor", None, "cytopenias_myelosuppression", "PS", "CYP3A4 inhibition -> pralsetinib myelosuppression"),
         ("Pral+CYP3Ai_Infections_Global_PS", "Global", None, "pralsetinib", "cyp3a_inhibitor", None, "serious_opportunistic_infections", "PS", "CYP3A4 inhibition -> pralsetinib serious infections"),
-        ("Selp+QTcMeds_All_StrictQTc_PSSS", "Global", None, "selpercatinib", "qtc_all", None, "strict_qtc_tdp", "PS_SS", "Selpercatinib + QTc co-medications (all Known-Risk, PS+SS)"),
-        ("Selp+QTcMeds_NoClass3_StrictQTc_PSSS", "Global", None, "selpercatinib", "qtc_no_class3", "class3_antiarrhythmic", "strict_qtc_tdp", "PS_SS", "Sensitivity excluding Class IA/III antiarrhythmics (PS+SS)"),
-        ("Vand+QTcMeds_All_StrictQTc_PSSS", "Global", None, "vandetanib", "qtc_all", None, "strict_qtc_tdp", "PS_SS", "Vandetanib Boxed Warning + QTc co-medications (all Known-Risk, PS+SS)"),
-        ("Vand+QTcMeds_NoClass3_StrictQTc_PSSS", "Global", None, "vandetanib", "qtc_no_class3", "class3_antiarrhythmic", "strict_qtc_tdp", "PS_SS", "Vandetanib sensitivity excluding Class IA/III antiarrhythmics (PS+SS)"),
+        ("Selp+QTcMeds_All_StrictQTc_PSSS", "Global", None, "selpercatinib", "qtc_all", None, "strict_qtc_tdp", "PS_SS", "Selpercatinib (PS+SS) + any-role QTc co-medications (all Known-Risk)"),
+        ("Selp+QTcMeds_NoClass3_StrictQTc_PSSS", "Global", None, "selpercatinib", "qtc_no_class3", "class3_antiarrhythmic", "strict_qtc_tdp", "PS_SS", "Sensitivity excluding Class IA/IC/III antiarrhythmics (PS+SS)"),
+        ("Vand+QTcMeds_All_StrictQTc_PSSS", "Global", None, "vandetanib", "qtc_all", None, "strict_qtc_tdp", "PS_SS", "Vandetanib Boxed Warning (PS+SS) + any-role QTc co-medications (all Known-Risk)"),
+        ("Vand+QTcMeds_NoClass3_StrictQTc_PSSS", "Global", None, "vandetanib", "qtc_no_class3", "class3_antiarrhythmic", "strict_qtc_tdp", "PS_SS", "Vandetanib sensitivity excluding Class IA/IC/III antiarrhythmics (PS+SS)"),
         ("NegCtrl_Selp+Statin_Chylothorax_PS", "Global", None, "selpercatinib", "statin_negctrl", None, "strict_chylothorax_chylous", "PS", "Negative control: statin co-med on chylothorax"),
         ("NegCtrl_Selp+Statin_Hypersens_PS", "Global", None, "selpercatinib", "statin_negctrl", None, "hypersensitivity_reaction", "PS", "Negative control: statin co-med on hypersensitivity"),
     ]
@@ -942,6 +970,30 @@ def main() -> None:
     h2h_df["bh_fdr_q"] = multipletests(h2h_df["fisher_p"].to_numpy(dtype=float), method="fdr_bh")[1]
     h2h_df.to_csv(BASE_DIR / "faers_ret_head_to_head.csv", index=False)
 
+    # Drug-sequence-linked indication sensitivity audit for focal PS cases
+    seq_link_audit: dict[str, dict[str, int]] = {}
+    for dk in ["selpercatinib", "pralsetinib"]:
+        ns_set = focal_ps_pids[dk] & nsclc_pids
+        th_set = focal_ps_pids[dk] & thyroid_pids
+        ns_unlinked = 0
+        for p in ns_set:
+            ps_pts = set().union(*(pid_indi_by_seq[p].get(s, set()) for s in pid_focal_ps_seqs[p].get(dk, set())))
+            if not any(NSCLC_INCLUDE_RE.search(pt) for pt in ps_pts):
+                ns_unlinked += 1
+        th_unlinked = 0
+        for p in th_set:
+            ps_pts = set().union(*(pid_indi_by_seq[p].get(s, set()) for s in pid_focal_ps_seqs[p].get(dk, set())))
+            if not any(THYROID_INCLUDE_RE.search(pt) for pt in ps_pts):
+                th_unlinked += 1
+        seq_link_audit[dk] = {
+            "nsclc_ps_total": len(ns_set),
+            "nsclc_ps_seq_unlinked": ns_unlinked,
+            "thyroid_ps_total": len(th_set),
+            "thyroid_ps_seq_unlinked": th_unlinked,
+        }
+    print(f"\nDrug-Sequence-Linked PS Indication Sensitivity Audit: {seq_link_audit}")
+    print(f"Blinded cabozantinib/XL184 SS reports detected (disclosed): {len(blinded_cabo_ss_pids)}")
+
     # Save stratum exclusion audit summary
     audit_meta = {
         "quarters": QUARTERS,
@@ -952,6 +1004,8 @@ def main() -> None:
         "thyroid_mtc_only_n": len(thyroid_pids),
         "mtc_only_n": len(mtc_pids),
         "exclusion_audit": dict(audit_excl),
+        "drug_seq_linked_ps_audit": seq_link_audit,
+        "blinded_cabozantinib_ss_n": len(blinded_cabo_ss_pids),
     }
     (CACHE_DIR / "faers_ret_audit_meta.json").write_text(json.dumps(audit_meta, indent=2), encoding="utf-8")
 
