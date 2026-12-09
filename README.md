@@ -13,7 +13,7 @@ Not yet passed internal AI review.
 
 ## Executive Summary
 
-This repository contains all reproducible Python pipelines, primary-source analytical CSV tables, archived zero-shot `CellGemma` perturbation outputs, 300-DPI publication figures, and the compiled preprint for a multi-modal translational pharmacology investigation of oncogenic *RET* across six primary data resources:
+This repository contains all Python pipelines, primary-source analytical CSV tables, archived zero-shot `CellGemma` perturbation outputs, 300-DPI publication figures, and the compiled preprint for a multi-modal translational pharmacology investigation of oncogenic *RET* across six primary data resources:
 
 1. **Dual DepMap CRISPR Blindspot & 2D-Normoxia E3-Ligase Asymmetry (`Open Targets Platform 26.09` / `DepMap 2026Q1`, N = 1,208 unique models; `Broad DepMap 24Q4`):**
    - Canonical *RET*-fusion (`LC-2/ad` `ACH-002157` unscreened; `TPC-1` absent; 0 exact *RET* kinase fusions among 1,115 screened models with `24Q4` filtered fusion rows) and MTC *RET*-mutant (`TT` `ACH-001321` `p.C634W` unscreened; `MZ-CRC-1` `CVCL_A656` `p.M918T` absent) models are absent from the screened cohort. All 11 screened thyroid models are Cellosaurus-clean non-MTC (`BRAF`/`RAS`/`TP53`-driven).
@@ -77,6 +77,6 @@ python3 build_pdf.py
 
 ## Citation
 
-If you use these analyses, tables, or reproducible scripts, please cite this repository via [`CITATION.cff`](CITATION.cff):
+If you use these analyses, tables, or scripts, please cite this repository via [`CITATION.cff`](CITATION.cff):
 
 > Bailey JM. Functional Genomics Blindspots, Multi-Cohort Transcriptomics, Indication-Stratified Pharmacovigilance, and Structure-Guided PROTAC Design Hypotheses for Oncogenic *RET*. *Zenodo*. 2026. DOI: https://doi.org/10.5281/zenodo.24921263 | Repository: https://github.com/jmbailey-bio/RET

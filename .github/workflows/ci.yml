@@ -1,4 +1,4 @@
-name: Reproducibility Audit
+name: Source and artifact checks
 
 on:
   push:
