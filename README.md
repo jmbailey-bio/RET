@@ -1,5 +1,7 @@
 # Functional Genomics Blindspots, Multi-Cohort Transcriptomics, Indication-Stratified Pharmacovigilance, and Structure-Guided PROTAC Design Hypotheses for Oncogenic *RET*
 
+Not yet passed internal AI review.
+
 **Author:** Jacob M. Bailey (Independent Researcher)  
 **ORCID:** [0009-0000-6433-5772](https://orcid.org/0009-0000-6433-5772)  
 **Target:** *RET* (`ENSG00000165731`; UniProt `P07949`; canonical `RET51` isoform `ENST00000355710`)  
